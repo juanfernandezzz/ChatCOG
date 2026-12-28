@@ -12,7 +12,7 @@ ChatCOG (Coordinated Output Gateway) es un motor en Rust que maneja las páginas
 
 1. **Rendimiento**, con las mismas funciones. Se demuestra midiendo antes y después, intercalado y en la misma máquina.
 2. **Autonomía dentro del lote.** Un error o una mejora dentro del alcance: lo aplicas e informas qué decidiste y por qué. Fuera del alcance: lo reportas y lo dejas como está.
-3. **Juan decide y supervisa; Code ejecuta.** Los textos llegan redactados y se copian literal.
+3. **Juan decide y supervisa; Code ejecuta.** Code es Claude Code en un hilo que abre el proyecto de Claude: en la nube para el código, o en la máquina de Juan para el merge, los tags y los Releases. Los textos llegan redactados y se copian literal.
 
 ## Lo que no se negocia
 
@@ -37,13 +37,15 @@ ChatCOG (Coordinated Output Gateway) es un motor en Rust que maneja las páginas
 - El CI tiene cuatro checks, y main los exige: `verus`, `linux`, `windows` y `names`. Un gate no pierde comprobaciones.
 - Un cambio de comportamiento muestra su prueba en rojo antes y en verde después. Relanzar una prueba hasta que pase no es un arreglo.
 - En la máquina de Juan: solo `cargo check`, `cargo test -p chatcog-verified` y `cargo test -p chatcog --lib --test tasks`, una compilación a la vez, con `CARGO_TARGET_DIR=C:\cc-target\cog`. Lo que abre ventanas, clippy y Verus se confirman en el CI.
-- Después de cada push esperas la corrida con `gh run watch <id> --exit-status` y no sigues hasta que termine; el hook `scripts/hooks/tras-push.ps1` lo hace solo. Si falla, lees el resumen, nunca el log completo. Si el mismo error vuelve tres veces, paras y reportas.
+- En la nube: fmt, clippy y las pruebas que compilan en Linux, antes de subir. Un panel abierto solo existe en Windows: lo confirma el CI.
+- Después de cada push esperas la corrida y no sigues hasta que termine. En la máquina de Juan lo hace el hook `scripts/hooks/tras-push.ps1`; en la nube los hooks no corren y la esperas tú. Si falla, lees el resumen, nunca el log completo. Si el mismo error vuelve tres veces, paras y reportas.
 
 ## Git y versiones
 
 - main cambia solo por PR. `git add` por ruta; el mensaje del commit explica por qué. Nunca force push.
 - Un cambio que rompe la API pública sube la segunda cifra (0.1.0 a 0.2.0); los demás, la tercera.
 - Un tag `vX.Y.Z` sale de main en verde y no se mueve ni se borra: las apps dependen de él.
+- La nube no puede subir tags ni usar `gh pr`: el merge, el tag y el Release se hacen desde la máquina de Juan. Los commits llevan el correo noreply de GitHub, sin Co-Authored-By ni enlaces de sesión.
 
 ## Idioma
 
