@@ -5,6 +5,7 @@ use warnings;
 
 my ($first, $second) = map { scalar reverse } qw(tahc licnuoc);
 my $old = qr/$first[^a-z]{0,6}$second/i;
+sub git { my $out = `git $_[0]`; die "git $_[0] failed, so nothing was checked: is this a git repository?\n" if $?; return $out }
 sub found { my ($t) = @_; $t =~ tr/\0//d; return $t =~ $old }
 
 my $name = $first . $second;
@@ -14,7 +15,7 @@ for my $t ($name, uc $name, "$first-$second", "$first $second", "$first%20$secon
 die "the check itself does not work\n" if found("$first cog $second");
 
 my @bad;
-for my $f (split /\0/, `git ls-files -z`) {
+for my $f (split /\0/, git('ls-files -z')) {
     push @bad, "file=${f}::the file name" if found($f);
     open my $h, '<:raw', $f or next;
     my $text = do { local $/; <$h> } // '';
@@ -23,8 +24,8 @@ for my $f (split /\0/, `git ls-files -z`) {
     for (split /\n/, $text) { $line++; if (found($_)) { push @bad, "file=$f,line=${line}::the text"; last } }
     push @bad, "file=${f}::the text" unless $bad[-1] && $bad[-1] =~ /^file=\Q$f\E,line/;
 }
-push @bad, "::commit $_" for map { /^(\w+)/ } grep { found($_) } split /\x01/, `git log --all --format=%h%x20%B%x01`;
-push @bad, "::a branch or a tag" if found(scalar `git for-each-ref --format="%(refname)"`);
+push @bad, "::commit $_" for map { /^(\w+)/ } grep { found($_) } split /\x01/, git('log --all --format=%h%x20%B%x01');
+push @bad, "::a branch or a tag" if found(git('for-each-ref --format="%(refname)"'));
 for (qw(PR_TITLE PR_BODY PR_BRANCH)) { push @bad, "::$_" if found($ENV{$_} // '') }
 
 print "::error $_ has the former name\n" for @bad;
