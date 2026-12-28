@@ -627,7 +627,8 @@ pub struct Reading {
     pub user_messages: Option<i64>,
     /// Whether the last answer offers a download.
     pub download_link: bool,
-    /// Why the reading is not good.
+    /// Why the reading is not good. `Error::Page` with the message `answer-not-found` means that the page has no
+    /// answer where its description says.
     pub problem: Option<Error>,
 }
 

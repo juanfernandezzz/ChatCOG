@@ -325,7 +325,7 @@ async function leer(spec) {
     const base = canvas ? `${mensaje}\n\n${canvas.texto}` : mensaje;
     const falla = spec.fallaDeCarga ? nodo?.querySelector(spec.fallaDeCarga) : null;
     return {
-        error: falla ? `page-failure:${(falla.innerText ?? "").trim()}` : null,
+        error: falla ? `page-failure:${(falla.innerText ?? "").trim()}` : nodo ? null : "answer-not-found",
         text: base,
         archivos: archivos ? { leidos: archivos.leidos, total: archivos.total, partes: archivos.partes } : null,
         userText: leerMensajeUsuario(spec),
