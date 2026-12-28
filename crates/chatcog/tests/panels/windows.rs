@@ -12,9 +12,9 @@ use chatcog::raw_window_handle::{
     HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
 };
 use chatcog::{
-    BROWSER_SWITCHES, Browser, BrowserOptions, Chat, Error, Finish, Gateway, NotSent, PageState,
-    Panel, PasteError, Pasted, Reading, SCRIPT_TIMEOUT, SendOutcome, TEST_HOSTS, Tasks, Text, join,
-    sleep, specs,
+    BROWSER_SWITCHES, Browser, BrowserOptions, Chat, Error, Finish, Gateway, NotSent, Origin,
+    PageState, Panel, PasteError, Pasted, Reading, SCRIPT_TIMEOUT, SendOutcome, TEST_HOSTS, Tasks,
+    Text, join, sleep, specs,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -39,7 +39,7 @@ const SPEC_TEXTAREA: &str = r##"{"composer":{"selector":"#compositor","kind":"te
 /// La de turnos.html, con su botón de enviar.
 const SPEC_ENVIO: &str = r##"{"composer":{"selector":"#compositor","kind":"textarea"},"escritura":"insertText","submit":{"kind":"click","selector":"#enviar"},"assistantMessage":{"selector":".respuesta","pick":"last"},"userMessage":{"selector":".usuario"},"completion":{"kind":"quiescence","quiescenceMs":1500},"version":1}"##;
 
-const PAGINAS: [(&str, &str); 13] = [
+const PAGINAS: [(&str, &str); 14] = [
     ("adjuntar.html", include_str!("../pages/adjuntar.html")),
     ("chatgpt.html", include_str!("../pages/chatgpt.html")),
     ("cierre.html", include_str!("../pages/cierre.html")),
@@ -53,9 +53,20 @@ const PAGINAS: [(&str, &str); 13] = [
     ("mistral.html", include_str!("../pages/mistral.html")),
     ("popup.html", include_str!("../pages/popup.html")),
     ("recorte.html", include_str!("../pages/recorte.html")),
+    ("svg.html", include_str!("../pages/svg.html")),
     ("turnos.html", include_str!("../pages/turnos.html")),
     ("textarea.html", include_str!("../pages/textarea.html")),
     ("varios.html", include_str!("../pages/varios.html")),
+];
+
+/// Los dos códigos de svg.html, como los escribió la IA.
+const SVG: [&str; 2] = [
+    r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60" width="100%">
+  <style>.título { fill: #c0392b; font: 700 12px 'Open Sans'; }</style>
+  <rect width="50%" height="100%" fill="#f5f5f5"/>
+  <text class="título" x="10" y="30">Niñez &amp; acción: «50%», "así"</text>
+</svg>"##,
+    r##"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><title>+ y %20 &amp; más quedan igual</title><circle cx='5' cy='5' r='4' fill='#0a0'/></svg>"##,
 ];
 
 /// La descripción mínima de varios.html, con el pick que se prueba.
@@ -382,6 +393,8 @@ async fn grupos(a: &mut Anotador, ventana: Rc<Ventana>, datos: &Path) -> Res {
     a.grupo("consultas", r);
     let r = lectura(a, &b).await;
     a.grupo("lectura", r);
+    let r = bloques_svg(a, &b).await;
+    a.grupo("bloques SVG", r);
     let r = iframe_de_otro_origen(a, &b).await;
     a.grupo("iframe de otro origen", r);
     let r = adjuntar(a, &b, &p).await;
@@ -904,6 +917,116 @@ async fn lectura(a: &mut Anotador, b: &Banco) -> Res {
         ),
     );
     b.web.close("prueba-l3");
+    Ok(())
+}
+
+/// svg.html con las descripciones de verdad: una respuesta con dos bloques SVG y, al final, lo que no se captura.
+async fn bloques_svg(a: &mut Anotador, b: &Banco) -> Res {
+    // La respuesta de cada proveedor, y cuántos nodos cumplen su selector: los dos bloques y los rotos.
+    for (proveedor, respuesta, nodos) in [
+        ("mistral", ".markdown-container-style", 5),
+        ("chatgpt", "[data-message-author-role=\"assistant\"]", 3),
+    ] {
+        let id = &format!("prueba-svg-{proveedor}");
+        // La quietud de Mistral es de 20 s; aquí alcanza con una más corta.
+        let quietud = Value::Integer(1500);
+        let con = con_campo(&spec(proveedor)?, &["completion", "quiescenceMs"], quietud)?;
+        let sin = con_campo(&con, &["bloquesSvg"], Value::Null)?;
+        let p = b.abrir(id, "svg.html", &con).await?;
+
+        let l = b.leer(id).await;
+        let texto = txt(Some(&l.text));
+        let esperado = format!(
+            "Antes del dibujo.\n{}\nEntre los dos.\n{}\nDespués.\nFinal.",
+            SVG[0], SVG[1]
+        );
+        a.anotar(
+            l.problem.is_none() && texto == esperado,
+            &format!("{proveedor}: el código de cada bloque SVG queda en su lugar del texto"),
+            &format!("{texto:?}, error {:?}", l.problem),
+        );
+
+        let carpeta = b.datos.join(id);
+        let archivos = b.web.files(id, &carpeta).await?;
+        let guardados: Vec<_> = archivos
+            .iter()
+            .map(|f| {
+                (
+                    f.origin,
+                    f.name.as_str(),
+                    f.file.as_ref().map(std::fs::read),
+                )
+            })
+            .collect();
+        a.anotar(
+            guardados.len() == SVG.len()
+                && guardados.iter().zip(SVG).enumerate().all(|(i, (g, svg))| {
+                    g.0 == Origin::Image
+                        && g.1 == format!("image-{}.svg", i + 1)
+                        && matches!(&g.2, Ok(Ok(bytes)) if bytes == svg.as_bytes())
+                }),
+            &format!("{proveedor}: cada bloque SVG se guarda como un archivo .svg"),
+            &format!("{archivos:?}"),
+        );
+
+        let d = b.web.diagnose(id).await?;
+        let contados = en(&d, &["selectores", "bloquesSvg.selector"]).cloned();
+        a.anotar(
+            contados == Some(Value::Integer(nodos)),
+            &format!("{proveedor}: el diagnóstico cuenta los bloques SVG"),
+            &format!("{contados:?}"),
+        );
+
+        // Sin el campo, la lectura de siempre: con él solo se agregan los dos códigos. Lo roto y los íconos no.
+        b.describir(id, "svg.html", &sin)?;
+        let antes = b.leer(id).await;
+        let mut sin_codigos = l.clone();
+        sin_codigos.text = SVG
+            .iter()
+            .fold(texto, |t, svg| t.replacen(&format!("{svg}\n"), "", 1))
+            .as_str()
+            .into();
+        let nada = b.web.files(id, &carpeta).await?;
+        a.anotar(
+            sin_codigos == antes && l.text != antes.text && nada.is_empty(),
+            &format!("{proveedor}: fuera de los bloques SVG la lectura no cambia"),
+            &format!(
+                "sin el campo {:?}, archivos {nada:?}",
+                txt(Some(&antes.text))
+            ),
+        );
+
+        // La respuesta es solo un SVG: sin el campo no hay texto y nunca termina.
+        p.run_script(&format!(
+            "{{ const r = document.querySelectorAll('{respuesta}'); r[0].replaceChildren(r[0].children[1]); }} 'ok'"
+        ))
+        .await?;
+        let mut fin = Vec::new();
+        for s in [&sin, &con] {
+            b.describir(id, "svg.html", s)?;
+            let limite = Instant::now() + Duration::from_secs(4);
+            let mut e = b.estado(id).await;
+            while e.as_ref().is_none_or(|e| e.finished.is_none()) && Instant::now() < limite {
+                sleep(Duration::from_millis(200)).await?;
+                e = b.estado(id).await;
+            }
+            fin.push((
+                e.and_then(|e| e.finished),
+                txt(Some(&b.leer(id).await.text)),
+            ));
+        }
+        let deducido = if proveedor == "mistral" {
+            Finish::Deduced
+        } else {
+            Finish::Seen
+        };
+        a.anotar(
+            fin == [(None, String::new()), (Some(deducido), SVG[0].into())],
+            &format!("{proveedor}: una respuesta que solo tiene un SVG termina"),
+            &format!("sin el campo y con él: {fin:?}"),
+        );
+        b.web.close(id);
+    }
     Ok(())
 }
 
