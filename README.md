@@ -27,7 +27,7 @@ It comes with page descriptions for ChatGPT, Claude, Consensus, DeepSeek, Gemini
 
 ```toml
 [dependencies]
-chatcog = { git = "https://github.com/juanfernandezzz/ChatCOG", tag = "v0.1.1" }
+chatcog = { git = "https://github.com/juanfernandezzz/ChatCOG", tag = "v0.1.2" }
 ```
 
 A plain `cargo build` is enough; you do not need Verus. This asks two chats the same question and joins their answers:
