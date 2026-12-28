@@ -9,13 +9,19 @@ Set-Location $raiz
 
 $alCerrar = [bool]$Commit
 if (-not $alCerrar) {
-    $entrada = [Console]::In.ReadToEnd() | ConvertFrom-Json
+    # En UTF-8: con la página de códigos de la consola, una carpeta con tilde llega con otro nombre.
+    $entrada = [IO.StreamReader]::new([Console]::OpenStandardInput()).ReadToEnd() | ConvertFrom-Json
     # El "if" de settings.json es best-effort: aquí se confirma que fue un git push, y de qué carpeta.
-    if ($entrada.tool_input.command -notmatch '(^|[;&|(]\s*)git(\s+-C\s+(?<ruta>"[^"]+"|''[^'']+''|[^\s"'';&|]+))?\s+push\b') { exit 0 }
+    if ($entrada.tool_input.command -cnotmatch '(^|[;&|(]\s*)git(\s+-C\s+(?<ruta>"[^"]+"|''[^'']+''|[^\s"'';&|]+))?\s+push\b') { exit 0 }
     if ($Matches.ruta) {
         # Una ruta relativa parte de la carpeta del comando, y Git Bash escribe C:/x como /c/x.
+        $ruta = $Matches.ruta.Trim('"''') -replace '^/([a-zA-Z])/', '$1:/'
         Set-Location $entrada.cwd
-        Set-Location -LiteralPath ($Matches.ruta.Trim('"''') -replace '^/([a-zA-Z])/', '$1:/') -ErrorAction Stop
+        if (-not (Test-Path -LiteralPath $ruta)) {
+            [Console]::Error.WriteLine("Nadie espera el CI de ese push: no se encontró la carpeta $ruta.")
+            exit 2
+        }
+        Set-Location -LiteralPath $ruta
     }
     # ci.yml corre en push solo en main; fuera de main, sin un PR abierto no hay corrida que esperar.
     $rama = git branch --show-current
