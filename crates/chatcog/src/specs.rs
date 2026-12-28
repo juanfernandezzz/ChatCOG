@@ -344,6 +344,21 @@ mod pruebas {
         }
     }
 
+    // Medidos el 2026-12-28 en la página real. El mensaje de la persona empieza con :is() porque sonda.js agrupa por el
+    // primer tramo del selector: con «main» de primero, todos los mensajes de un chat contarían como uno.
+    #[test]
+    fn consensus_trae_los_selectores_medidos_en_su_pagina() {
+        let consensus = page(SPECS, "consensus").expect("consensus está en las specs");
+        let mut faltan = vec![
+            r#""composer":{"selector":"textarea[data-testid=\"new-thread-input\"], textarea[data-testid=\"ask-followup-expanded-input\"]","kind":"textarea"}"#,
+            r#""assistantMessage":{"selector":"main article .prose","pick":"last"}"#,
+            r#""userMessage":{"selector":":is(main article .justify-end) h2","pick":"first"}"#,
+            r#""completion":{"kind":"element-gone","selector":"main [data-testid=\"streaming\"], main [data-testid^=\"meter-bar-\"][data-testid$=\"-loading\"], main .text-shimmer-base, main article svg.animate-spin","quiescenceMs":3000}"#,
+        ];
+        faltan.retain(|campo| !consensus.contains(campo));
+        assert!(faltan.is_empty(), "{faltan:#?}");
+    }
+
     #[test]
     fn el_largo_de_un_mensaje_sale_de_la_spec_solo_si_la_pagina_lo_limita() {
         assert_eq!(max_message_chars(SPECS, "consensus"), Some(10000));

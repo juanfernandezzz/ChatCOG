@@ -577,7 +577,7 @@
       "newConversationUrl": "https://consensus.app/",
       "escritura": "insertText",
       "composer": {
-        "selector": "textarea[data-testid=\"new-thread-input\"]",
+        "selector": "textarea[data-testid=\"new-thread-input\"], textarea[data-testid=\"ask-followup-expanded-input\"]",
         "kind": "textarea"
       },
       "submit": {
@@ -588,8 +588,12 @@
         "selector": "main"
       },
       "assistantMessage": {
-        "selector": "[data-por-medir]",
+        "selector": "main article .prose",
         "pick": "last"
+      },
+      "userMessage": {
+        "selector": ":is(main article .justify-end) h2",
+        "pick": "first"
       },
       "modelLabel": {
         "selector": "button[data-testid=\"effort-selector-trigger\"]"
@@ -601,8 +605,9 @@
         "rechaza": []
       },
       "completion": {
-        "kind": "quiescence",
-        "quiescenceMs": 20000
+        "kind": "element-gone",
+        "selector": "main [data-testid=\"streaming\"], main [data-testid^=\"meter-bar-\"][data-testid$=\"-loading\"], main .text-shimmer-base, main article svg.animate-spin",
+        "quiescenceMs": 3000
       },
       "timeouts": {
         "submitReadyMs": 8000,
