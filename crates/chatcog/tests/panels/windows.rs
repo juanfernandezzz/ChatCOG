@@ -922,10 +922,11 @@ async fn lectura(a: &mut Anotador, b: &Banco) -> Res {
 
 /// svg.html con las descripciones de verdad: una respuesta con dos bloques SVG y, al final, lo que no se captura.
 async fn bloques_svg(a: &mut Anotador, b: &Banco) -> Res {
-    // La respuesta de cada proveedor, y cuántos nodos cumplen su selector: los dos bloques y los rotos.
+    // La respuesta de cada proveedor, y cuántos nodos de la página cumplen su selector: los dos bloques, los rotos y, en
+    // ChatGPT, el que escribió la persona.
     for (proveedor, respuesta, nodos) in [
-        ("mistral", ".markdown-container-style", 5),
-        ("chatgpt", "[data-message-author-role=\"assistant\"]", 3),
+        ("mistral", ".markdown-container-style", 6),
+        ("chatgpt", "[data-message-author-role=\"assistant\"]", 4),
     ] {
         let id = &format!("prueba-svg-{proveedor}");
         // La quietud de Mistral es de 20 s; aquí alcanza con una más corta.
@@ -996,9 +997,13 @@ async fn bloques_svg(a: &mut Anotador, b: &Banco) -> Res {
             ),
         );
 
-        // La respuesta es solo un SVG: sin el campo no hay texto y nunca termina.
+        // La respuesta es solo un SVG: sin el campo no hay texto y nunca termina. El de Mistral va aquí en base64, la
+        // otra forma de un URI de datos.
         p.run_script(&format!(
-            "{{ const r = document.querySelectorAll('{respuesta}'); r[0].replaceChildren(r[0].children[1]); }} 'ok'"
+            "{{ const r = document.querySelector('{respuesta}'); r.replaceChildren(r.children[1]);
+            const i = r.querySelector('[data-copy-src]');
+            const utf8 = (uri) => new TextEncoder().encode(decodeURIComponent(uri.split(',')[1]));
+            if (i) i.src = 'data:image/svg+xml;base64,' + btoa(String.fromCharCode(...utf8(i.src))); }} 'ok'"
         ))
         .await?;
         let mut fin = Vec::new();

@@ -222,6 +222,28 @@ mod pruebas {
         }
     }
 
+    #[test]
+    fn el_codigo_de_un_svg_se_busca_solo_donde_la_pagina_lo_guarda() {
+        // Medido en HTML guardado del 2026-12-27. Gemini muestra sus SVG en un iframe que no trae el código.
+        let bloques: Vec<_> = all(SPECS)
+            .iter()
+            .filter_map(|(id, v)| {
+                let b = campo(v, "bloquesSvg")?;
+                let de = |k| campo(b, k).and_then(texto);
+                Some([id.as_str()?.to_string(), de("selector")?, de("atributo")?])
+            })
+            .collect();
+        let chatgpt = r#"[data-code-block][data-language="svg"][data-markdown-copy-text]"#;
+        let mistral = r#"div.markdown-fenced-code-root img[src^="data:image/svg+xml"]"#;
+        assert_eq!(
+            bloques,
+            [
+                ["chatgpt", chatgpt, "data-markdown-copy-text"],
+                ["mistral", mistral, "src"],
+            ]
+        );
+    }
+
     // Grok cambió a clases con hash y el selector por clases dio 0 coincidencias.
     // El selector vigente va por atributos estables, medidos el 2026-12-01 en la página real.
     #[test]

@@ -1045,8 +1045,9 @@ impl Panel {
         }
     }
 
-    /// Las imágenes (128 × 128 o más) y las descargas del turno según spec.binarios, una por
-    /// una, a `parcial`. Solo pulsa lo que nombra la spec; nunca envía. Vacío si la spec no tiene «binarios».
+    /// Las imágenes (128 × 128 o más) y las descargas del turno según spec.binarios, y el código de sus bloques
+    /// SVG según spec.bloquesSvg, uno por uno, a `parcial`. Solo pulsa lo que nombra la spec; nunca envía. Vacío
+    /// si la spec no tiene ninguno de los dos campos.
     pub(crate) async fn capturar_binarios(
         &self,
         spec: &Spec,
