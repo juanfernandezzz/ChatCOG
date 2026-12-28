@@ -883,7 +883,7 @@ impl Panel {
     }
 
     /// Una operación del script de página (escribir, leerCompositor, chatVacio…):
-    /// inyecta el script si la página no lo tiene, lo pide y consulta cada 100 ms hasta el techo.
+    /// inyecta el script si la página no lo tiene, lo pide y consulta hasta el techo.
     async fn correr(
         &self,
         op: &str,
