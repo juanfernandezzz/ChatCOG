@@ -663,7 +663,7 @@ pub enum FileProblem {
 pub struct AnswerFile {
     /// Where it comes from.
     pub origin: Origin,
-    /// The name the page gives it.
+    /// The name the page gives it, or `image-N.svg` for the code of an SVG block.
     pub name: String,
     /// Where it was saved, or why it was not.
     pub file: Result<PathBuf, FileProblem>,
