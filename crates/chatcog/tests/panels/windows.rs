@@ -378,6 +378,8 @@ async fn grupos(a: &mut Anotador, ventana: Rc<Ventana>, datos: &Path) -> Res {
     a.grupo("panel", r);
     let r = escritura(a, &b).await;
     a.grupo("escritura", r);
+    let r = consultas(a, &b).await;
+    a.grupo("consultas", r);
     let r = lectura(a, &b).await;
     a.grupo("lectura", r);
     let r = iframe_de_otro_origen(a, &b).await;
@@ -684,6 +686,33 @@ async fn escritura(a: &mut Anotador, b: &Banco) -> Res {
     Ok(())
 }
 
+/// Lo que se espera entre dos consultas de una operación corta, contado en la página: con una pausa fija de 100 ms, en
+/// `ms` caben a lo más ms / 100.
+async fn consultas(a: &mut Anotador, b: &Banco) -> Res {
+    let p = b.abrir("prueba-q", "textarea.html", SPEC_TEXTAREA).await?;
+    // La primera operación deja el script en la página, y desde ahí se anota la hora de cada consulta.
+    b.web.composer("prueba-q").await?;
+    p.run_script("window.horas = []; window.consultar = __chatcog.consultar; __chatcog.consultar = (id) => { horas.push(performance.now()); return consultar(id); }; 'ok'")
+        .await?;
+    let pego = b.pegar("prueba-q", &"hola".into(), ESPERA_PEGAR).await;
+    let medido = p
+        .run_script("`${horas.length - 1},${Math.round(horas.at(-1) - horas[0])}`")
+        .await?;
+    let (pausas, ms) = cadena(&medido)
+        .and_then(|m| {
+            let (n, ms) = m.split_once(',')?;
+            Some((n.parse::<u32>().ok()?, ms.parse::<u32>().ok()?))
+        })
+        .ok_or("las consultas no se contaron")?;
+    a.anotar(
+        pego.is_ok() && pausas * 100 > ms,
+        "una operación corta se consulta más seguido que cada 100 ms",
+        &format!("{pausas} pausas en {ms} ms"),
+    );
+    b.web.close("prueba-q");
+    Ok(())
+}
+
 async fn lectura(a: &mut Anotador, b: &Banco) -> Res {
     // chatgpt: mensaje de la persona, enlaces de fuente, informe en iframe, generando (está el botón de detener).
     let s = spec("chatgpt")?;
@@ -718,6 +747,21 @@ async fn lectura(a: &mut Anotador, b: &Banco) -> Res {
     let todos = b.leer("prueba-l-varios").await;
     b.describir("prueba-l-varios", "varios.html", &spec_varios("last"))?;
     let ultimo = b.leer("prueba-l-varios").await;
+    // Un nodo que está vacío es una respuesta vacía; que no haya ninguno es otra cosa.
+    v.run_script("document.querySelectorAll('.respuesta')[2].textContent = ''; 'ok'")
+        .await?;
+    let en_blanco = b.leer("prueba-l-varios").await;
+    let ninguno = Value::Text(".no-existe".into());
+    b.describir(
+        "prueba-l-varios",
+        "varios.html",
+        &con_campo(
+            &spec_varios("last"),
+            &["assistantMessage", "selector"],
+            ninguno,
+        )?,
+    )?;
+    let sin_nodo = b.leer("prueba-l-varios").await;
     v.run_script("document.querySelectorAll('.respuesta')[1].remove(); document.querySelectorAll('.respuesta')[1].remove(); 'ok'")
         .await?;
     b.describir(
@@ -743,6 +787,28 @@ async fn lectura(a: &mut Anotador, b: &Banco) -> Res {
             t(&sin_respuesta),
             todos.problem
         ),
+    );
+    let sin_nada = [&sin_nodo, &sin_respuesta];
+    let no_esta = Some(Error::Page {
+        message: "answer-not-found".into(),
+    });
+    a.anotar(
+        sin_nada
+            .iter()
+            .all(|l| l.problem == no_esta && t(l).is_empty())
+            && en_blanco.problem.is_none()
+            && t(&en_blanco).is_empty(),
+        "sin una respuesta en la página, la lectura da answer-not-found",
+        &format!(
+            "sin el nodo {:?}; sin respuesta nueva {:?}; con el nodo vacío {:?}",
+            sin_nodo.problem, sin_respuesta.problem, en_blanco.problem
+        ),
+    );
+    let chat = sin_nada.map(|l| (l.user_messages, l.download_link));
+    a.anotar(
+        chat == [(Some(2), false); 2],
+        "sin una respuesta en la página, la lectura sigue contando los mensajes de la persona",
+        &format!("{chat:?}"),
     );
     b.web.close("prueba-l-varios");
     // Con el botón de detener, generando; sin él y con texto, fin observado.
