@@ -627,7 +627,8 @@ pub struct Reading {
     pub user_messages: Option<i64>,
     /// Whether the last answer offers a download.
     pub download_link: bool,
-    /// Why the reading is not good.
+    /// Why the reading is not good. `Error::Page` with the message `answer-not-found` means that the page has no
+    /// answer where its description says.
     pub problem: Option<Error>,
 }
 
@@ -662,7 +663,7 @@ pub enum FileProblem {
 pub struct AnswerFile {
     /// Where it comes from.
     pub origin: Origin,
-    /// The name the page gives it.
+    /// The name the page gives it, or `image-N.svg` for the code of an SVG block.
     pub name: String,
     /// Where it was saved, or why it was not.
     pub file: Result<PathBuf, FileProblem>,
@@ -882,7 +883,7 @@ impl Panel {
     }
 
     /// Una operación del script de página (escribir, leerCompositor, chatVacio…):
-    /// inyecta el script si la página no lo tiene, lo pide y consulta cada 100 ms hasta el techo.
+    /// inyecta el script si la página no lo tiene, lo pide y consulta hasta el techo.
     async fn correr(
         &self,
         op: &str,
@@ -1044,8 +1045,9 @@ impl Panel {
         }
     }
 
-    /// Las imágenes (128 × 128 o más) y las descargas del turno según spec.binarios, una por
-    /// una, a `parcial`. Solo pulsa lo que nombra la spec; nunca envía. Vacío si la spec no tiene «binarios».
+    /// Las imágenes (128 × 128 o más) y las descargas del turno según spec.binarios, y el código de sus bloques
+    /// SVG según spec.bloquesSvg, uno por uno, a `parcial`. Solo pulsa lo que nombra la spec; nunca envía. Vacío
+    /// si la spec no tiene ninguno de los dos campos.
     pub(crate) async fn capturar_binarios(
         &self,
         spec: &Spec,

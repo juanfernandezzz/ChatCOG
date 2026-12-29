@@ -183,11 +183,40 @@ function ultimoNodoAsistente(spec) {
     const nodos = buscarTodos(spec.assistantMessage.selector);
     return nodos[nodos.length - 1] ?? null;
 }
+// El código de un nodo que cumple spec.bloquesSvg.selector; "" si no trae ninguno o no se puede decodificar.
+function codigoSvg(spec, nodo) {
+    const valor = nodo.getAttribute(spec.bloquesSvg.atributo) ?? "";
+    if (!valor.startsWith("data:"))
+        return valor;
+    const coma = valor.indexOf(",");
+    if (coma < 0)
+        return "";
+    try {
+        const datos = decodeURIComponent(valor.slice(coma + 1));
+        if (!valor.slice(0, coma).endsWith(";base64"))
+            return datos;
+        return new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(datos), (c) => c.charCodeAt(0)));
+    }
+    catch {
+        return "";
+    }
+}
 function textoDelAsistente(spec, nodo) {
     if (!nodo)
         return "";
     const copia = nodo.cloneNode(true);
     copia.querySelectorAll("style, script").forEach((n) => n.remove());
+    if (spec.bloquesSvg) {
+        try {
+            for (const n of copia.querySelectorAll(spec.bloquesSvg.selector)) {
+                const codigo = codigoSvg(spec, n);
+                if (codigo)
+                    n.replaceWith(Object.assign(document.createElement("pre"), { textContent: codigo }));
+            }
+        }
+        catch {
+        }
+    }
     for (const selector of spec.assistantMessage.exclude ?? []) {
         try {
             copia.querySelectorAll(selector).forEach((n) => n.remove());
@@ -325,7 +354,7 @@ async function leer(spec) {
     const base = canvas ? `${mensaje}\n\n${canvas.texto}` : mensaje;
     const falla = spec.fallaDeCarga ? nodo?.querySelector(spec.fallaDeCarga) : null;
     return {
-        error: falla ? `page-failure:${(falla.innerText ?? "").trim()}` : null,
+        error: falla ? `page-failure:${(falla.innerText ?? "").trim()}` : nodo ? null : "answer-not-found",
         text: base,
         archivos: archivos ? { leidos: archivos.leidos, total: archivos.total, partes: archivos.partes } : null,
         userText: leerMensajeUsuario(spec),
@@ -406,6 +435,7 @@ function diagnostico(spec) {
         "assistantMessage.selector": contar(spec.assistantMessage.selector),
         "userMessage.selector": contar(spec.userMessage?.selector),
         "modelLabel.selector": contar(spec.modelLabel?.selector),
+        "bloquesSvg.selector": contar(spec.bloquesSvg?.selector),
         "completion.selector": contar(spec.completion.kind === "element-gone" ? spec.completion.selector : undefined),
     };
     (spec.assistantMessage.exclude ?? []).forEach((s, i) => (selectores[`assistantMessage.exclude[${i}]`] = contar(s)));

@@ -453,7 +453,12 @@ impl Gateway {
             let lectura = match self.abierto(id) {
                 Ok((panel, spec)) => {
                     let mut l = panel.leer(id, &spec).await;
-                    if l.problem.is_none() {
+                    // Sin una respuesta que leer, los mensajes de la persona siguen ahí y se cuentan igual.
+                    let sin_respuesta = matches!(
+                        &l.problem,
+                        Some(Error::Page { message }) if message == "answer-not-found"
+                    );
+                    if l.problem.is_none() || sin_respuesta {
                         (l.user_messages, l.download_link) = panel.sondear_chat(&spec).await;
                     }
                     l

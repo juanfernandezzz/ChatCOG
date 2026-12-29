@@ -36,6 +36,10 @@
           "[data-conversation-role=\"assistant\"]"
         ]
       },
+      "bloquesSvg": {
+        "selector": "[data-code-block][data-language=\"svg\"][data-markdown-copy-text]",
+        "atributo": "data-markdown-copy-text"
+      },
       "fallaDeCarga": "[data-dil-render-failed]",
       "informeEnIframe": {
         "turno": "section[data-testid^=\"conversation-turn-\"], body",
@@ -289,6 +293,10 @@
       "assistantMessage": {
         "selector": "div.markdown-container-style.max-w-none",
         "pick": "last"
+      },
+      "bloquesSvg": {
+        "selector": "div.markdown-fenced-code-root img[src^=\"data:image/svg+xml\"]",
+        "atributo": "src"
       },
       "canvas": {
         "mensaje": "[data-message-author-role=\"assistant\"]",

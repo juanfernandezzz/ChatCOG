@@ -21,6 +21,7 @@
         // Si el asistente aún no respondió a ese mensaje, no se devuelve la respuesta anterior.
         return {
             ...base,
+            error: base.error ?? (nodos.length > 0 ? null : "answer-not-found"),
             text: nodos.map((n) => textoDelAsistente(spec, n)).filter((t) => t.trim() !== "").join("\n\n"),
             html: nodos.length > 0 ? nodos.map((n) => n.outerHTML).join("\n") : null,
             archivos: null,
