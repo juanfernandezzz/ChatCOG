@@ -39,25 +39,18 @@ pub fn url(specs: &str, id: &str) -> Option<String> {
 }
 
 /// How many files a message takes (None: no known limit) and the extensions the page rejects.
-/// `with_search` adds the ones it rejects while its web search is on.
+/// `with_search` adds the ones it rejects while its web search is on. A page that takes only some types says so in
+/// [`accepted_attachments`].
 pub fn attachments(specs: &str, id: &str, with_search: bool) -> (Option<usize>, Vec<String>) {
     let s = spec(specs, id);
     let Some(a) = s.as_ref().and_then(|s| campo(s, "adjuntos")) else {
         return (None, Vec::new());
     };
-    let maximo = match campo(a, "maximo") {
-        Some(Value::Integer(n)) => usize::try_from(*n).ok(),
-        _ => None,
-    };
-    let lista = |k: &str| match campo(a, k) {
-        Some(Value::List(l)) => l.iter().filter_map(texto).collect(),
-        _ => Vec::new(),
-    };
-    let mut rechaza: Vec<String> = lista("rechaza");
+    let mut rechaza = lista(a, "rechaza");
     if with_search {
-        rechaza.extend(lista("rechazaConBusqueda"));
+        rechaza.extend(lista(a, "rechazaConBusqueda"));
     }
-    (maximo, rechaza)
+    (campo(a, "maximo").and_then(entero), rechaza)
 }
 
 /// Why the page takes no files, as the code its description gives (`weekly-upload-limit`).
@@ -65,12 +58,21 @@ pub fn attachments_reason(specs: &str, id: &str) -> Option<String> {
     texto(campo(campo(&spec(specs, id)?, "adjuntos")?, "motivo")?)
 }
 
+/// The only extensions the page takes as attachments; empty when its description lists none.
+pub fn accepted_attachments(specs: &str, id: &str) -> Vec<String> {
+    spec(specs, id)
+        .and_then(|s| Some(lista(campo(&s, "adjuntos")?, "acepta")))
+        .unwrap_or_default()
+}
+
+/// How many characters one message takes, if the page has a limit.
+pub fn max_message_chars(specs: &str, id: &str) -> Option<usize> {
+    entero(campo(&spec(specs, id)?, "limiteMensaje")?)
+}
+
 /// How many bytes of an attached file the provider reads, if it was measured.
 pub fn max_file_bytes(specs: &str, id: &str) -> Option<usize> {
-    match campo(&spec(specs, id)?, "limiteArchivoBytes")? {
-        Value::Integer(n) => usize::try_from(*n).ok(),
-        _ => None,
-    }
+    entero(campo(&spec(specs, id)?, "limiteArchivoBytes")?)
 }
 
 /// A provider's name as people know it; an unknown id gets a capital first letter.
@@ -86,7 +88,6 @@ pub fn provider_name(id: &str) -> String {
         "qwen" => "Qwen",
         "deepseek" => "DeepSeek",
         "muse" => "Muse",
-        "minimax" => "MiniMax",
         _ => {
             let mut c = id.chars();
             return c
@@ -119,6 +120,20 @@ fn texto(v: &Value) -> Option<String> {
     match v {
         Value::Text(t) => t.as_str().map(str::to_string),
         _ => None,
+    }
+}
+
+fn entero(v: &Value) -> Option<usize> {
+    match v {
+        Value::Integer(n) => usize::try_from(*n).ok(),
+        _ => None,
+    }
+}
+
+fn lista(v: &Value, clave: &str) -> Vec<String> {
+    match campo(v, clave) {
+        Some(Value::List(l)) => l.iter().filter_map(texto).collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -297,5 +312,41 @@ mod pruebas {
             Some("weekly-upload-limit")
         );
         assert_eq!(attachments_reason(SPECS, "kimi"), None);
+    }
+
+    #[test]
+    fn lo_que_acepta_cada_pagina_sale_de_su_spec() {
+        assert_eq!(accepted_attachments(SPECS, "consensus"), ["pdf"]);
+        for id in ["kimi", "no-existe"] {
+            assert!(accepted_attachments(SPECS, id).is_empty(), "{id}");
+        }
+    }
+
+    // Medidos el 2026-12-28 en la página real. El mensaje de la persona empieza con :is() porque sonda.js agrupa por el
+    // primer tramo del selector: con «main» de primero, todos los mensajes de un chat contarían como uno.
+    #[test]
+    fn consensus_trae_los_selectores_medidos_en_su_pagina() {
+        let consensus = page(SPECS, "consensus").expect("consensus está en las specs");
+        let mut faltan = vec![
+            r#""composer":{"selector":"textarea[data-testid=\"new-thread-input\"], textarea[data-testid=\"ask-followup-expanded-input\"]","kind":"textarea"}"#,
+            r#""assistantMessage":{"selector":"main article .prose","pick":"last"}"#,
+            r#""userMessage":{"selector":":is(main article .justify-end) h2","pick":"first"}"#,
+            r#""completion":{"kind":"element-gone","selector":"main [data-testid=\"streaming\"], main [data-testid^=\"meter-bar-\"][data-testid$=\"-loading\"], main .text-shimmer-base, main article svg.animate-spin","quiescenceMs":3000}"#,
+        ];
+        faltan.retain(|campo| !consensus.contains(campo));
+        assert!(faltan.is_empty(), "{faltan:#?}");
+    }
+
+    #[test]
+    fn el_largo_de_un_mensaje_sale_de_la_spec_solo_si_la_pagina_lo_limita() {
+        assert_eq!(max_message_chars(SPECS, "consensus"), Some(10000));
+        for id in ["claude", "no-existe"] {
+            assert_eq!(max_message_chars(SPECS, id), None, "{id}");
+        }
+    }
+
+    #[test]
+    fn el_nombre_de_un_proveedor_sin_grafia_propia_lleva_mayuscula_inicial() {
+        assert_eq!(provider_name("consensus"), "Consensus");
     }
 }

@@ -21,13 +21,13 @@ It does not depend on any UI toolkit. You give it a window and call `tick` once 
 
 Early: the API can change between 0.x versions, so pin a tag. Panels work on Windows, with WebView2. Android is next. The parts that do not touch a page build everywhere.
 
-It comes with page descriptions for ChatGPT, Claude, DeepSeek, Gemini, GLM, Grok, Kimi, MiniMax, Mistral, Muse, Perplexity and Qwen. Providers change their pages without notice, so a description can stop working until it is updated.
+It comes with page descriptions for ChatGPT, Claude, Consensus, DeepSeek, Gemini, GLM, Grok, Kimi, Mistral, Muse, Perplexity and Qwen. Providers change their pages without notice, so a description can stop working until it is updated.
 
 ## Use it
 
 ```toml
 [dependencies]
-chatcog = { git = "https://github.com/juanfernandezzz/chatcog", tag = "v0.1.0" }
+chatcog = { git = "https://github.com/juanfernandezzz/ChatCOG", tag = "v0.1.1" }
 ```
 
 A plain `cargo build` is enough; you do not need Verus. This asks two chats the same question and joins their answers:
