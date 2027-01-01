@@ -35,9 +35,9 @@ const ESPERA_PEGAR: Duration = Duration::from_secs(30);
 const TECHO: Duration = Duration::from_secs(600);
 
 /// La descripción mínima que el script de página necesita para un textarea.
-const SPEC_TEXTAREA: &str = r##"{"composer":{"selector":"#compositor","kind":"textarea"},"escritura":"insertText","assistantMessage":{"selector":".respuesta","pick":"last"},"completion":{"kind":"quiescence","quiescenceMs":10000},"version":1}"##;
+const SPEC_TEXTAREA: &str = r##"{"composer":{"selector":"#compositor","kind":"textarea"},"escritura":"insertText","assistantMessage":{"selector":".respuesta","pick":"last"},"completion":{"kind":"quiescence","quiescenceMs":10000}}"##;
 /// La de turnos.html, con su botón de enviar.
-const SPEC_ENVIO: &str = r##"{"composer":{"selector":"#compositor","kind":"textarea"},"escritura":"insertText","submit":{"kind":"click","selector":"#enviar"},"assistantMessage":{"selector":".respuesta","pick":"last"},"userMessage":{"selector":".usuario"},"completion":{"kind":"quiescence","quiescenceMs":1500},"version":1}"##;
+const SPEC_ENVIO: &str = r##"{"composer":{"selector":"#compositor","kind":"textarea"},"escritura":"insertText","submit":{"kind":"click","selector":"#enviar"},"assistantMessage":{"selector":".respuesta","pick":"last"},"userMessage":{"selector":".usuario"},"completion":{"kind":"quiescence","quiescenceMs":1500}}"##;
 
 const PAGINAS: [(&str, &str); 14] = [
     ("adjuntar.html", include_str!("../pages/adjuntar.html")),
@@ -72,7 +72,7 @@ const SVG: [&str; 2] = [
 /// La descripción mínima de varios.html, con el pick que se prueba.
 fn spec_varios(pick: &str) -> String {
     format!(
-        r##"{{"composer":{{"selector":"#compositor","kind":"textarea"}},"escritura":"insertText","assistantMessage":{{"selector":".respuesta","pick":"{pick}"}},"userMessage":{{"selector":".usuario","pick":"last"}},"completion":{{"kind":"quiescence","quiescenceMs":10000}},"version":1}}"##
+        r##"{{"composer":{{"selector":"#compositor","kind":"textarea"}},"escritura":"insertText","assistantMessage":{{"selector":".respuesta","pick":"{pick}"}},"userMessage":{{"selector":".usuario","pick":"last"}},"completion":{{"kind":"quiescence","quiescenceMs":10000}}}}"##
     )
 }
 

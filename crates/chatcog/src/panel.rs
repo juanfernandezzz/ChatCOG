@@ -526,9 +526,9 @@ pub(crate) struct Navegaciones {
     /// Navegaciones canceladas por ir a un cierre de sesión.
     pub(crate) bloqueadas: u64,
     pub(crate) ultima_bloqueada: String,
-    /// La espera de `navegar` y el id de la navegación que le toca, en cuanto empieza.
+    /// La espera de `navigate` y el id de la navegación que le toca, en cuanto empieza.
     espera: Option<(Option<u64>, ReplySender<()>)>,
-    /// La URL que pidió `navegar`: una navegación anterior que empieza tarde no se toma por la suya.
+    /// La URL que pidió `navigate`: una navegación anterior que empieza tarde no se toma por la suya.
     url_esperada: Option<String>,
 }
 
@@ -570,7 +570,7 @@ impl Navegaciones {
         }
     }
 
-    /// Una navegación terminó; si es la que espera `navegar`, devuelve a quién avisar.
+    /// Una navegación terminó; si es la que espera `navigate`, devuelve a quién avisar.
     // La de una navegación anterior trae otro id y no resuelve la nueva.
     pub(crate) fn termino(&mut self, id: u64) -> Option<ReplySender<()>> {
         self.terminadas += 1;
@@ -1715,7 +1715,7 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
             problem: texto_de(campo(&j, "error")).map(Error::from_page),
             ..Default::default()
         };
-        // Las fuentes que la página muestra aparte, en cualquier etapa.
+        // Las fuentes que la página muestra aparte.
         if l.problem.is_none() && campo(&spec.valor, "fuentes").is_some() {
             match self
                 .pedir_al_script(
@@ -2187,7 +2187,7 @@ mod pruebas {
     }
 
     #[test]
-    fn los_cierres_de_sesion_se_reconocen_como_en_panel_cpp() {
+    fn los_cierres_de_sesion_se_reconocen() {
         // /(logout|log-out|signout|sign-out)(\b|/|\?|$), sin distinguir mayúsculas.
         for si in [
             "https://chatcog.test/logout",

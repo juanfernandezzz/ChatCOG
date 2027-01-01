@@ -182,10 +182,11 @@ window.__chatcogMarkdown ??= (() => {
         const t = (codigos.length ? codigos.map(lineas).join("\n") : lineas(el)).replace(/\n+$/, "");
         return { t, l: lenguaje(codigos[0], el, el.parentElement) };
     }
-    // Un <code> de varias líneas es un bloque aunque no esté en un <pre>; con texto al lado, un salto sin <br> es un espacio.
+    // Un <code> de varias líneas es un bloque aunque no esté en un <pre>. En medio de una frase, un salto sin <br> es un espacio.
     function enBloque(s, el) {
         return s.corte === null && s.puestas.length === 0 && /\S\s*\n\s*\S/.test(lineas(el))
-            && (!!el.querySelector("br") || el.parentElement?.textContent?.trim() === el.textContent?.trim());
+            && (!!el.querySelector("br") || lenguaje(el) !== "" || /^(pre|break)/.test(el.style.whiteSpace)
+                || ![...el.parentNode.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.data.trim() !== ""));
     }
     function tabla(s, el) {
         const filas = [];

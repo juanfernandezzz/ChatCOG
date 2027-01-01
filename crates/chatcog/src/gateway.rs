@@ -482,6 +482,7 @@ impl Gateway {
 
     /// Says which mark the answers of an id should end with, because the app asked for it in its prompt: the engine adds
     /// nothing to the text it pastes. An empty mark removes it, and one without letters or digits is never found.
+    /// Choose one that no word ends with, like `[[END]]`: with `OS`, an answer that ends in «iOS» would lose it.
     pub fn expect_mark(&self, id: &str, mark: &Text) {
         self.con(id, |p| {
             p.marca = mark.clone();

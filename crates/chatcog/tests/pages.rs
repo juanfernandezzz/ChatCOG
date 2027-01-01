@@ -307,6 +307,9 @@ fn the_markdown_keeps_what_an_odd_page_gives() {
             "<p><math><mn>1</mn><mfrac><mn>1</mn><mn>2</mn></mfrac></math></p>",
             '<pre><div class="cm-content"><code>x = 1</code></div></pre>',
             "<p>Total<br>=</p>",
+            '<div><span>python</span><code class="language-python">if a:\n    b()</code></div>',
+            "<div><span>sh</span><code>cd a\nls</code></div>",
+            '<p>Corre: <code style="white-space:pre">a = 1\nb = 2</code></p>',
         ].map(md);"##,
     );
     let Some(json::Value::List(r)) = json::parse(&r) else {
@@ -332,6 +335,9 @@ fn the_markdown_keeps_what_an_odd_page_gives() {
             "1 1/2",
             "```\nx = 1\n```",
             "Total  \n\\=",
+            "python\n\n```python\nif a:\n    b()\n```",
+            "sh\n\n```\ncd a\nls\n```",
+            "Corre:\n\n```\na = 1\nb = 2\n```",
         ]
     );
 }
@@ -572,7 +578,7 @@ fn a_space_next_to_a_line_break_is_not_a_changed_line_break() {
 
 #[test]
 fn nothing_is_pasted_after_the_engine_gave_up() {
-    // El cuadro de texto aparece cuando la espera de la app ya venció.
+    // El cuadro de texto aparece cuando la espera del motor ya venció.
     let r = en_pagina(
         "<main></main>",
         PAGINA,

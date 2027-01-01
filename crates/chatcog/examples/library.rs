@@ -23,7 +23,7 @@ mod library {
     const SENT: i32 = 3;
 
     const ID: &str = "library";
-    const SPECS: &str = r##"{"specs":{"library":{"composer":{"selector":"#compositor","kind":"textarea"},"escritura":"insertText","submit":{"kind":"click","selector":"#enviar"},"assistantMessage":{"selector":".respuesta","pick":"last"},"userMessage":{"selector":".usuario"},"completion":{"kind":"quiescence","quiescenceMs":1500},"newConversationUrl":"https://chatcog.test/turnos.html","version":1}}}"##;
+    const SPECS: &str = r##"{"specs":{"library":{"composer":{"selector":"#compositor","kind":"textarea"},"escritura":"insertText","submit":{"kind":"click","selector":"#enviar"},"assistantMessage":{"selector":".respuesta","pick":"last"},"userMessage":{"selector":".usuario"},"completion":{"kind":"quiescence","quiescenceMs":1500},"newConversationUrl":"https://chatcog.test/turnos.html"}}}"##;
     const PAGES: [(&str, &str); 2] = [
         ("turnos.html", include_str!("../tests/pages/turnos.html")),
         ("popup.html", include_str!("../tests/pages/popup.html")),

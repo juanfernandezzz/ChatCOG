@@ -471,7 +471,6 @@
           }
         ]
       },
-      "nombre": "Muse",
       "newConversationUrl": "https://muse.ai/",
       "nuevaConversacion": {
         "boton": "[data-testid=\"hatch-chat-compose\"]"

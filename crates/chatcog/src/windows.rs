@@ -67,7 +67,7 @@ use crate::error::Error;
 use crate::panel::Navegaciones;
 use crate::reply::{Reply, channel};
 
-/// Los contadores, con el id de cada navegación para que `navegar` espere la suya.
+/// Los contadores, con el id de cada navegación para que `navigate` espere la suya.
 pub(crate) fn seguir_navegaciones(
     webview: &WebView,
     nav: &Rc<RefCell<Navegaciones>>,

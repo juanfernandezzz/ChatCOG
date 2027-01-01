@@ -154,12 +154,12 @@ async function escribir(spec, texto, vence) {
     const compositor = await esperarElemento(spec.composer.selector, spec.timeouts?.composerMs ?? 15000);
     siSigue(vence);
     if (!compositor)
-        return { ok: false, error: "no-composer", ms: 0, textoFinal: "", caracteresEscritos: texto.length, caracteresPresentes: 0, ...cuentas(spec) };
+        return { ok: false, error: "no-composer", textoFinal: "", caracteresEscritos: texto.length, caracteresPresentes: 0, ...cuentas(spec) };
     const leer = () => leerTexto(compositor, spec.composer.kind);
     const previo = leer();
     const conservar = previo.trim().length > 0 && sinInvocaciones(previo + " ").trim().length === 0;
     if (previo.trim().length > 0 && !conservar) {
-        return { ok: false, error: "draft", ms: 0, textoFinal: previo, caracteresEscritos: texto.length, caracteresPresentes: 0, ...cuentas(spec) };
+        return { ok: false, error: "draft", textoFinal: previo, caracteresEscritos: texto.length, caracteresPresentes: 0, ...cuentas(spec) };
     }
     const t0 = performance.now();
     await escribirEnCompositor(compositor, spec.composer.kind, texto, spec.escritura, conservar ? previo.trim() : "");
@@ -178,11 +178,10 @@ async function escribir(spec, texto, vence) {
         await dormir(120);
     }
     const textoFinal = leer();
-    const ms = Math.round(performance.now() - t0);
     // Lo que se compara al enviar, sin la invocación que ya estaba: la persona puede cambiarla después.
     const sinInvocacion = conservar ? sinInvocaciones(textoFinal) : textoFinal;
     const esperado = conservar ? previo.trim() + " " + texto : texto;
-    const quedo = { ms, textoFinal, sinInvocacion, saltosCambiados: conSaltos(textoFinal) !== conSaltos(esperado), caracteresEscritos: texto.length, caracteresPresentes: textoFinal.length, ...cuentas(spec) };
+    const quedo = { textoFinal, sinInvocacion, saltosCambiados: conSaltos(textoFinal) !== conSaltos(esperado), caracteresEscritos: texto.length, caracteresPresentes: textoFinal.length, ...cuentas(spec) };
     if (normal(textoFinal) !== normal(esperado))
         return { ok: false, error: "text-changed", ...quedo };
     return { ok: true, ...quedo };
