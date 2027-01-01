@@ -277,3 +277,46 @@ document.querySelectorAll(".preview-card").forEach((t) => t.addEventListener("cl
         r#"[["a: texto de a"],["a: texto de a"],true]"#
     );
 }
+
+#[test]
+fn a_paste_says_when_the_page_changed_its_line_breaks() {
+    let caso = |kind: &str, escritura: &str| {
+        format!(
+            r##"const spec = {{ ...SPECS.glm, composer: {{ selector: "#c", kind: "{kind}" }}, escritura: "{escritura}" }};
+            const r = await escribir(spec, "paso uno\r\npaso dos\n\n  codigo");
+            return [r.ok, r.saltosCambiados, r.caracteresPresentes];"##
+        )
+    };
+    // Un cuadro de una sola línea junta todo; el envío sigue permitido.
+    assert_eq!(
+        en_pagina(r#"<input id="c">"#, PAGINA, &caso("textarea", "insertText")),
+        "[true,true,27]"
+    );
+    assert_eq!(
+        en_pagina(
+            r#"<textarea id="c"></textarea>"#,
+            PAGINA,
+            &caso("textarea", "insertText")
+        ),
+        "[true,false,27]"
+    );
+    let parrafos = r#"<div id="c" contenteditable style="white-space: pre-wrap"><p><br></p></div>"#;
+    assert_eq!(
+        en_pagina(parrafos, PAGINA, &caso("contenteditable", "lineaParrafo")),
+        "[true,false,27]"
+    );
+}
+
+#[test]
+fn a_space_next_to_a_line_break_is_not_a_changed_line_break() {
+    let r = en_pagina(
+        &pagina("turnos.html"),
+        PAGINA,
+        r##"
+        compositor.addEventListener("input", () => compositor.value = compositor.value.replace("(", "( "));
+        const spec = { ...SPECS.glm, composer: { selector: "#compositor", kind: "textarea" } };
+        const r = await escribir(spec, "uno (dos) \ntres");
+        return [r.error, r.saltosCambiados];"##,
+    );
+    assert_eq!(r, r#"["text-changed",false]"#);
+}

@@ -696,6 +696,8 @@ pub(crate) struct Escrito {
     /// Los mensajes de la persona y las respuestas que había en el chat.
     pub(crate) mensajes: i64,
     pub(crate) respuestas: i64,
+    /// Las letras son las del texto, pero sus saltos de línea no.
+    pub(crate) saltos_cambiados: bool,
 }
 
 /// Why a paste is not good. Nothing was sent.
@@ -1463,6 +1465,7 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
                 para_enviar,
                 mensajes: entero("mensajes"),
                 respuestas: entero("respuestas"),
+                saltos_cambiados: campo(&r, "saltosCambiados") == Some(&Value::Bool(true)),
             });
         }
         Err(match codigo.as_deref() {

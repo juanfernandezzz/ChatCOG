@@ -76,6 +76,7 @@ struct Pegado {
     /// Los mensajes de la persona y las respuestas que había en el chat, sumados.
     mensajes: i64,
     respuestas: i64,
+    saltos_cambiados: bool,
 }
 
 #[derive(Default)]
@@ -340,9 +341,20 @@ impl Gateway {
                 texto: e.para_enviar,
                 mensajes: e.mensajes + e.respuestas,
                 respuestas: e.respuestas,
+                saltos_cambiados: e.saltos_cambiados,
             })
         });
         Ok(e.pegado)
+    }
+
+    /// What the page did to the last text pasted in an id, which can still be sent: `Error::Page` with the message
+    /// `line-breaks-changed` means that its words are all there, but not its line breaks. None if it is as it was given.
+    pub fn paste_notice(&self, id: &str) -> Option<Error> {
+        let participantes = self.0.participantes.borrow();
+        let pegado = participantes.get(id)?.pegado.as_ref()?;
+        pegado.saltos_cambiados.then(|| Error::Page {
+            message: "line-breaks-changed".into(),
+        })
     }
 
     /// Says what had been pasted before the program was opened again; a known paste is not replaced.
@@ -352,6 +364,7 @@ impl Gateway {
                 texto: text.clone(),
                 mensajes: 0,
                 respuestas: 0,
+                saltos_cambiados: false,
             });
         });
     }
@@ -650,6 +663,7 @@ mod tests {
                 texto: "b".into(),
                 mensajes: 2,
                 respuestas: 1,
+                saltos_cambiados: true,
             })
         });
         assert_eq!(destinos(&g), ["x"]);
@@ -669,6 +683,34 @@ mod tests {
     }
 
     #[test]
+    fn changed_line_breaks_are_told_and_the_text_can_still_be_sent() {
+        let g = Gateway::new("{}");
+        assert_eq!(g.paste_notice("x"), None);
+        let pegar = |saltos_cambiados| {
+            g.con("x", |p| {
+                p.pegar(Pegado {
+                    texto: "a b".into(),
+                    mensajes: 0,
+                    respuestas: 0,
+                    saltos_cambiados,
+                })
+            })
+        };
+        pegar(true);
+        let aviso = Error::Page {
+            message: "line-breaks-changed".into(),
+        };
+        assert_eq!(g.paste_notice("x"), Some(aviso));
+        let h = g.clone();
+        correr(async move {
+            let p = h.prepare_send(&["x".into()], Chat::New).await;
+            assert_eq!(p.destinations(), ["x"]);
+        });
+        pegar(false);
+        assert_eq!(g.paste_notice("x"), None);
+    }
+
+    #[test]
     fn answered_needs_a_finished_answer_after_the_last_paste() {
         let mut p = Participante {
             estado: Some(estado(Some(Finish::Seen), 1)),
@@ -679,6 +721,7 @@ mod tests {
             texto: "a".into(),
             mensajes: 2,
             respuestas: 1,
+            saltos_cambiados: false,
         });
         p.estado = Some(estado(Some(Finish::Seen), 2));
         assert!(!p.respondio(), "ese estado se pidió antes de pegar");

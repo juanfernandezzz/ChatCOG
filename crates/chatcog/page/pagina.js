@@ -132,6 +132,10 @@ async function escribirEnCompositor(el, tipo, texto, escritura, previo) {
 function normal(t) {
     return t.replace(/\s+/g, " ").trim();
 }
+// El texto sin espacios, con sus saltos de línea: dos textos con las mismas letras dan lo mismo si no cambió un salto.
+function conSaltos(t) {
+    return t.trim().replace(/[^\S\n]+/g, "");
+}
 // Los mensajes de la persona y las respuestas de la IA que hay en el chat.
 function cuentas(spec) {
     return { mensajes: buscarTodos(spec.userMessage?.selector).length, respuestas: buscarTodos(spec.assistantMessage?.selector).length };
@@ -167,8 +171,9 @@ async function escribir(spec, texto) {
     const ms = Math.round(performance.now() - t0);
     // Lo que se compara al enviar, sin la invocación que ya estaba: la persona puede cambiarla después.
     const sinInvocacion = conservar ? sinInvocaciones(textoFinal) : textoFinal;
-    const quedo = { ms, textoFinal, sinInvocacion, caracteresEscritos: texto.length, caracteresPresentes: textoFinal.length, ...cuentas(spec) };
-    if (normal(textoFinal) !== normal(conservar ? previo.trim() + " " + texto : texto))
+    const esperado = conservar ? previo.trim() + " " + texto : texto;
+    const quedo = { ms, textoFinal, sinInvocacion, saltosCambiados: conSaltos(textoFinal) !== conSaltos(esperado), caracteresEscritos: texto.length, caracteresPresentes: textoFinal.length, ...cuentas(spec) };
+    if (normal(textoFinal) !== normal(esperado))
         return { ok: false, error: "text-changed", ...quedo };
     return { ok: true, ...quedo };
 }

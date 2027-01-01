@@ -695,6 +695,17 @@ async fn escritura(a: &mut Anotador, b: &Banco) -> Res {
         "escribir no pisa un borrador",
         &format!("{e:?}, el compositor quedó con {queda:?}"),
     );
+    // Un cuadro de una sola línea junta los renglones: se pega igual y el motor lo dice.
+    p.run_script("document.getElementById('compositor').outerHTML = '<input id=compositor>'; 'ok'")
+        .await?;
+    let e = b.pegar("prueba-e4", &texto, ESPERA_PEGAR).await;
+    let aviso = b.web.paste_notice("prueba-e4");
+    a.anotar(
+        e.is_ok()
+            && matches!(&aviso, Some(Error::Page { message }) if message == "line-breaks-changed"),
+        "los saltos de línea que la página cambió se informan",
+        &format!("{e:?}, aviso {aviso:?}"),
+    );
     b.web.close("prueba-e4");
     Ok(())
 }
