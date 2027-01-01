@@ -379,3 +379,58 @@ fn a_message_does_not_leave_after_the_engine_gave_up() {
     );
     assert_eq!(r, r#"["expired",""]"#);
 }
+
+#[test]
+fn the_question_read_is_the_one_of_the_answer() {
+    let persona = |t: &str| {
+        format!(
+            r#"<div data-message-author-role="user"><div data-user-message-bubble="true">{t}</div></div>"#
+        )
+    };
+    let ia = |t: &str| format!(r#"<div data-message-author-role="assistant">{t}</div>"#);
+    let caso = |id: &str| {
+        format!("const l = await leer(SPECS.{id}); return [l.text, l.userText, l.ultimoUserText];")
+    };
+    let chatgpt = |html: String| en_pagina(&html, PAGINA, &caso("chatgpt"));
+    // Un chat nuevo, como siempre.
+    assert_eq!(chatgpt(persona("P1") + &ia("R1")), r#"["R1","P1","P1"]"#);
+    assert_eq!(
+        chatgpt(persona("P1") + &ia("R1") + &persona("P2") + &ia("R2")),
+        r#"["R2","P2","P2"]"#
+    );
+    // La primera se detuvo sin respuesta, y la tercera todavía no la tiene.
+    assert_eq!(
+        chatgpt(persona("P1") + &persona("P2") + &ia("R2") + &persona("P3")),
+        r#"["R2","P2","P3"]"#
+    );
+    assert_eq!(chatgpt(persona("P1")), r#"["","P1","P1"]"#);
+    // Un mensaje con varios nodos: pick dice cuál de ellos.
+    let grok = r#"<div data-testid="user-message"><span id="a">P1</span><span id="b">sigue</span></div>
+<div data-testid="assistant-message"><div data-response-markdown>R1</div></div>
+<div data-testid="user-message"><span id="c">P2</span><span id="d">sigue 2</span></div>
+<div data-testid="assistant-message"><div data-response-markdown>R2</div></div>"#;
+    assert_eq!(
+        en_pagina(grok, PAGINA, &caso("grok")),
+        r#"["R2","P2","sigue 2"]"#
+    );
+    let consensus = r#"<main><article><div class="justify-end"><h2>P1</h2></div><div class="prose">R1</div></article>
+<article><div class="justify-end"><h2>P2</h2></div><div class="prose">R2</div></article></main>"#;
+    assert_eq!(
+        en_pagina(consensus, PAGINA, &caso("consensus")),
+        r#"["R2","P2","P2"]"#
+    );
+}
+
+#[test]
+fn a_chat_inside_one_container_still_gives_the_question_of_the_answer() {
+    // El primer tramo del selector envuelve el chat entero: no sirve para saber dónde termina un mensaje.
+    let html = r#"<main><p class="p">P1</p><p class="r">R1</p><p class="p">P2</p><p class="r">R2</p></main>"#;
+    let caso = r##"
+        const spec = { ...SPECS.glm, assistantMessage: { selector: "main .r" }, userMessage: { selector: "main .p", pick: "first" } };
+        const una = (await leer(spec)).userText;
+        document.querySelector("main").insertAdjacentHTML("beforeend", "<p class=p>P3</p>");
+        const todas = await pedir("__chatcogAll", "leer", spec);
+        return [una, (await leer(spec)).userText, todas.error, todas.userText];"##;
+    let r = en_pagina(html, &["pagina", "leer-todos"], caso);
+    assert_eq!(r, r#"["P2","P2","answer-not-found","P3"]"#);
+}

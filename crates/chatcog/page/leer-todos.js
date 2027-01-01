@@ -7,7 +7,8 @@
     if (w.__chatcogAll?.huella === "chatcog-todos")
         return;
     async function leerTodos(spec, vence) {
-        if (typeof leer !== "function" || typeof buscarTodos !== "function" || typeof textoDelAsistente !== "function")
+        if (typeof leer !== "function" || typeof buscarTodos !== "function" || typeof textoDelAsistente !== "function"
+            || typeof leerMensajeUsuario !== "function")
             throw new Error("read-without-page-script");
         const base = await leer(spec, vence);
         const usuarios = buscarTodos(spec.userMessage?.selector);
@@ -25,6 +26,7 @@
             text: nodos.map((n) => textoDelAsistente(spec, n)).filter((t) => t.trim() !== "").join("\n\n"),
             html: nodos.length > 0 ? nodos.map((n) => n.outerHTML).join("\n") : null,
             archivos: null,
+            userText: leerMensajeUsuario(spec, null),
         };
     }
     const pedidos = new Map();

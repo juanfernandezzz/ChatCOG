@@ -340,10 +340,31 @@ async function leerArchivos(spec, nodo, vence) {
     }
     return { partes, html: htmls.join("\n"), leidos, total: tarjetas.length };
 }
-function leerMensajeUsuario(spec) {
+// El primer tramo de cada selector de la lista: «.a .b, .c > .d» da «.a» y «.c». Es la convención de sonda.js: ese tramo
+// nombra el mensaje, y lo que sigue, una parte suya.
+function primerosTramos(selector) {
+    const piezas = selector.match(/(?:[^\s>+~,"'[(]|\[(?:"[^"]*"|'[^']*'|[^\]"'])*\]|\((?:[^()]|\([^()]*\))*\))+|,/g) ?? [];
+    return piezas.filter((p, i) => p !== "," && (i === 0 || piezas[i - 1] === ","));
+}
+// La pregunta de una respuesta: el último mensaje de la persona antes de `respuesta`, o el último del chat si es null. Un
+// mensaje puede tener varios nodos, y pick dice cuál de ellos; lo que ya trae una respuesta es más que el mensaje.
+function leerMensajeUsuario(spec, respuesta) {
     const nodos = buscarTodos(spec.userMessage?.selector);
-    const nodo = spec.userMessage?.pick === "first" ? nodos[0] : nodos[nodos.length - 1];
-    return nodo ? (nodo.textContent ?? "").trim() || null : null;
+    const ultimo = nodos.findLast((n) => !respuesta || n.compareDocumentPosition(respuesta) & Node.DOCUMENT_POSITION_FOLLOWING);
+    if (!ultimo)
+        return null;
+    let mensaje = ultimo;
+    try {
+        const tramos = primerosTramos(spec.userMessage.selector).join(",");
+        for (let e = ultimo; e && !e.querySelector(spec.assistantMessage.selector); e = e.parentElement)
+            if (e.matches(tramos))
+                mensaje = e;
+    }
+    catch {
+    }
+    const suyos = nodos.filter((n) => mensaje.contains(n));
+    const nodo = spec.userMessage.pick === "first" ? suyos[0] : suyos[suyos.length - 1];
+    return (nodo.textContent ?? "").trim() || null;
 }
 // El último mensaje de la persona, sin mirar pick.
 function leerUltimoMensajeUsuario(spec) {
@@ -376,7 +397,7 @@ async function leer(spec, vence) {
         error: falla ? `page-failure:${(falla.innerText ?? "").trim()}` : nodo ? null : "answer-not-found",
         text: base,
         archivos: archivos ? { leidos: archivos.leidos, total: archivos.total, partes: archivos.partes } : null,
-        userText: leerMensajeUsuario(spec),
+        userText: leerMensajeUsuario(spec, nodo),
         ultimoUserText: leerUltimoMensajeUsuario(spec),
         fuentesHref: contarEnlacesDeFuente(nodo),
         html: nodo ? nodo.outerHTML + (canvas ? "\n" + canvas.html : "") + (archivos ? "\n" + archivos.html : "") : null,
