@@ -28,8 +28,9 @@ ChatCOG (Coordinated Output Gateway) es un motor en Rust que maneja las páginas
 ## Código
 
 - Lo público va en inglés, con una línea `///` que diga qué hace. Los comentarios y los nombres privados van en español.
-- `crates/chatcog-verified` se demuestra con Verus y compila con cargo normal. No lleva assume, admit ni external_body. Su versión de vstd es la de la release de Verus del CI, y una app que también use vstd tiene que fijar la misma: se sube en los dos lados a la vez.
-- Una dependencia nueva es una decisión y se informa.
+- `crates/chatcog-verified` se demuestra con Verus y compila con cargo normal. No lleva assume, admit ni external_body. Verus es parte de cómo se programa, no del motor: entra solo con la feature `proof`, que usa el CI, y una app no lo descarga. La versión de vstd es la de la release de Verus que fija `ci.yml`: se suben juntas.
+- Una dependencia nueva es una decisión y se informa. Una actualización entra si arregla una vulnerabilidad conocida: el job `linux` las busca en `Cargo.lock`, y para verlas antes, `cargo audit`.
+- La versión de Rust se fija solo en `rust-toolchain.toml`, y no obliga a las apps. Se sube en un PR propio: se cambia el número y los cuatro checks tienen que pasar. Verus usa la que pide su release, en `ci.yml`.
 - Los ejemplos del README se compilan en el CI como doctests. Una función pública nueva lleva ahí qué hace el motor, qué pone la app y un ejemplo.
 - `Error`, `PasteError` y `PageState` son públicos y las apps los comparan o los arman enteros: una causa nueva es un código en `Error::Page`, en minúsculas y con guiones, y va en la tabla de códigos del README.
 - `Reading::text` no cambia ni un byte: las apps lo guardan y lo comparan. Lo que le falte va en `markdown`, que sale de la misma copia (`page/markdown.js`).

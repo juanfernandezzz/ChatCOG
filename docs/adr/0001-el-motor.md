@@ -24,6 +24,10 @@ Manejar las páginas web de varios chats de IA a la vez es el mismo trabajo para
 - Un cambio en el motor puede pedir una versión nueva antes de usarlo en una app.
 - Una tarea que entra en pánico dentro de `Tasks::tick` se lleva a las demás: una app que siga después de un pánico las vuelve a crear.
 
+## Notas
+
+- 2027-01-01, sobre el punto 8: Verus entra solo con la feature `proof`, que usa el CI. Una app que depende del motor ya no lo descarga ni lo compila, y el código que se demuestra sigue siendo el mismo que usa el motor.
+
 ## Qué la revisaría
 
 Que una app necesite algo que obligue al motor a conocerla, o que el motor necesite saber qué interfaz lo usa.

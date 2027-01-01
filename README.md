@@ -12,7 +12,7 @@ It works on the providers' own web pages, with the accounts of the person using 
 - Pastes a text in each chat, a different one for each if you want, and checks that it arrived whole.
 - Sends only after a person said yes. There is no function that sends in one step.
 - Tells you when each chat seems to have answered, reads the answers as text and as Markdown, and saves the images and files that come with them.
-- Joins the answers into one text, in the order you give. That function is proved with [Verus](https://github.com/verus-lang/verus), not only tested.
+- Joins the answers into one text, in the order you give.
 - Keeps going in the same chats, for as many turns as you need, and freezes the pages you already read.
 
 It does not depend on any UI toolkit. You give it a window and call `tick` once per frame, so it also works inside a library loaded by a game engine.
@@ -30,7 +30,7 @@ It comes with page descriptions for ChatGPT, Claude, Consensus, DeepSeek, Gemini
 chatcog = { git = "https://github.com/juanfernandezzz/ChatCOG", tag = "v0.1.2" }
 ```
 
-A plain `cargo build` is enough; you do not need Verus. This asks two chats the same question and joins their answers:
+This asks two chats the same question and joins their answers:
 
 ```rust,no_run
 use chatcog::raw_window_handle::HasWindowHandle;
@@ -240,7 +240,7 @@ cargo test -p chatcog --test pages   # on Linux, the page scripts in a headless 
 cargo test -p chatcog        # on Windows it opens windows with test pages, never a provider
 ```
 
-CI also runs Verus on `crates/chatcog-verified`. The public API is in English; comments and private names inside the code are in Spanish.
+The join of the answers is proved with [Verus](https://github.com/verus-lang/verus): only CI runs it, and your app never downloads it. The public API is in English; comments and private names inside the code are in Spanish.
 
 ## Made with ChatCOG
 
