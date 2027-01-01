@@ -31,7 +31,7 @@
         if (hay.mensajes + hay.respuestas !== previos)
             return { estado: "ya-enviado" };
         // La página que pide un clic antes de enviar (Muse despierta así al agente): se pulsa
-        // una vez, se espera lo que dice la spec, con techo de 5 s (la app espera 40 s), y se compara otra vez el texto.
+        // una vez, se espera lo que dice la spec, con techo de 5 s (el motor espera 40 s), y se compara otra vez el texto.
         const previo = spec.antesDeEnviar;
         const despertar = previo?.selector ? buscar(previo.selector) : null;
         if (despertar) {
@@ -55,7 +55,7 @@
             c.dispatchEvent(new KeyboardEvent("keydown", { key: tecla, code: tecla, keyCode: codigo, which: codigo, bubbles: true, cancelable: true }));
         }
         else {
-            // Con techo de 15 s: la espera de la app (40 s) cubre esto más los 15 s de comprobación.
+            // Con techo de 15 s: la espera del motor (40 s) cubre esto más los 15 s de comprobación.
             const hasta = Date.now() + Math.min(spec.timeouts?.submitReadyMs ?? 8000, 15000);
             let boton;
             for (;;) {

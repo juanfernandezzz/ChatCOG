@@ -142,9 +142,8 @@ pub(crate) fn seguir_navegaciones(
     .map_err(Error::system)
 }
 
-/// Cada ProcessFailed se avisa con su tipo. Si cayó el proceso de la página, se recarga como
-/// «Recargar la página» si terminó el proceso de la página (UNRESPONSIVE solo se anota); si cayó el
-/// del navegador, el panel queda marcado para crearlo de nuevo.
+/// Cada ProcessFailed se avisa con su tipo. Si terminó el proceso de la página, se recarga; si cayó el del navegador, el
+/// panel queda marcado para crearlo de nuevo.
 pub(crate) fn al_fallar(
     webview: &WebView,
     aviso: Option<crate::panel::AlFallar>,

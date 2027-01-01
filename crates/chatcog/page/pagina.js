@@ -325,7 +325,6 @@ async function leerArchivos(spec, nodo, vence) {
     const texto = (el) => (el.innerText ?? el.textContent ?? "").trim();
     const partes = [];
     const htmls = [];
-    let leidos = 0;
     for (const t of tarjetas) {
         siSigue(vence);
         const titulo = (t.querySelector(a.titulo)?.textContent ?? "").trim();
@@ -351,13 +350,12 @@ async function leerArchivos(spec, nodo, vence) {
             Object.assign(visor, { tarjeta: t, texto: texto(el) });
             partes.push({ titulo, texto: visor.texto });
             htmls.push(el.outerHTML);
-            leidos++;
         }
         else {
             partes.push({ titulo, texto: null });
         }
     }
-    return { partes, html: htmls.join("\n"), leidos, total: tarjetas.length };
+    return { partes, html: htmls.join("\n") };
 }
 // El primer tramo de cada selector de la lista: «.a .b, .c > .d» da «.a» y «.c». Es la convención de sonda.js: ese tramo
 // nombra el mensaje, y lo que sigue, una parte suya.
@@ -420,7 +418,7 @@ async function leer(spec, vence) {
         // Si falta el de una parte no va ninguno: a medias parecería entero.
         markdown: markdowns.length === 0 || markdowns.includes(null) ? null : markdowns.filter(Boolean).join("\n\n"),
         finDelMensaje,
-        archivos: archivos ? { leidos: archivos.leidos, total: archivos.total, partes: archivos.partes } : null,
+        archivos: archivos ? { partes: archivos.partes } : null,
         userText: leerMensajeUsuario(spec, nodo),
         ultimoUserText: leerUltimoMensajeUsuario(spec),
         fuentesHref: contarEnlacesDeFuente(nodo),
@@ -452,7 +450,7 @@ function estadoDeGeneracion(spec, cola) {
             : quietoMs >= spec.completion.quiescenceMs ? "deducido"
                 : null;
     desbloquearScroll(spec);
-    return { generando, largo, quietoMs, fin, cola: cola ? texto.trimEnd().slice(-cola) : "", zoom: outerWidth > 0 && innerWidth > 0 ? Math.round((outerWidth / innerWidth) * 100) : null, ...cuentas(spec) };
+    return { generando, fin, cola: cola ? texto.trimEnd().slice(-cola) : "", zoom: outerWidth > 0 && innerWidth > 0 ? Math.round((outerWidth / innerWidth) * 100) : null, ...cuentas(spec) };
 }
 function compositorConTexto(spec) {
     const el = buscar(spec.composer.selector);
@@ -546,22 +544,6 @@ function diagnostico(spec) {
     const shadowRoots = buscarTodos("*").filter((el) => el.shadowRoot !== null).slice(0, 20).map(describir);
     return { url: location.origin + location.pathname, sinCompositor: sinCompositor(spec), selectores, cuadrosDeTexto, textoLargo, controlesCercaDelCompositor: controles, iframes, shadowRoots };
 }
-function inputArchivo(spec) {
-    document.querySelectorAll("[data-chatcog-file]").forEach((el) => el.removeAttribute("data-chatcog-file"));
-    let zona = buscar(spec.composer.selector);
-    let input = null;
-    const aceptaTexto = (i) => !i.accept || /text|\.txt|\*\/\*/.test(i.accept);
-    for (let nivel = 0; zona && !input && nivel <= 6; nivel++) {
-        input = Array.from(zona.querySelectorAll('input[type="file"]')).find(aceptaTexto) ?? null;
-        zona = zona.parentElement;
-    }
-    const todos = buscarTodos('input[type="file"]');
-    input = input ?? todos.find(aceptaTexto) ?? null;
-    if (!input)
-        return { encontrado: false, cantidad: 0 };
-    input.setAttribute("data-chatcog-file", "1");
-    return { encontrado: true, cantidad: todos.length, selector: '[data-chatcog-file="1"]', accept: input.accept, multiple: input.multiple, ...describir(input) };
-}
     const pedidos = new Map();
     const correr = (p) => {
         switch (p.op) {
@@ -577,14 +559,11 @@ function inputArchivo(spec) {
                 return Promise.resolve(estadoDeGeneracion(p.spec, p.cola));
             case "diagnostico":
                 return Promise.resolve(diagnostico(p.spec));
-            case "inputArchivo":
-                return Promise.resolve(inputArchivo(p.spec));
             default:
                 return Promise.reject(new Error(`unknown-operation:${String(p.op)}`));
         }
     };
     window.__chatcog = {
-        version: 1,
         // Lo que usan enviar.js, leer-todos.js y binarios.js.
         funciones: { siSigue, buscar, buscarTodos, dormir, leerCompositor, cuentas, leer, leerMensajeUsuario, leerRespuesta, codigoSvg },
         pedir(json) {

@@ -65,7 +65,7 @@ pub const TEST_HOSTS: [&str; 2] = ["chatcog.test", "chatcog-other.test"];
 
 /// The longest a script may run in a page.
 pub const SCRIPT_TIMEOUT: Duration = Duration::from_secs(90);
-/// La espera de una navegación y, por defecto, de una revisión de pares del script de página.
+/// La espera de una navegación y de leer el compositor.
 const ESPERA: Duration = Duration::from_secs(30);
 /// Los techos: leer 60 s, estado y chat vacío 5 s, diagnóstico 30 s.
 const ESPERA_LEER: Duration = Duration::from_secs(60);
@@ -77,14 +77,13 @@ const ESPERA_SONDA: Duration = Duration::from_secs(2);
 pub const POLL_EVERY: Duration = Duration::from_millis(1500);
 
 /// Las únicas operaciones del script de página que se piden. Ninguna envía.
-pub(crate) const OPERACIONES: [&str; 7] = [
+pub(crate) const OPERACIONES: [&str; 6] = [
     "escribir",
     "leer",
     "leerCompositor",
     "chatVacio",
     "estado",
     "diagnostico",
-    "inputArchivo",
 ];
 
 /// El lector del informe en un iframe, aparte de pagina.js.
@@ -241,7 +240,7 @@ impl Browser {
             padre,
             al_fallar: self.al_fallar.borrow().clone(),
             descargas: Rc::new(RefCell::new(Descargas {
-                // Paneles que capturan a la vez comparten la carpeta .parcial de la ronda.
+                // Paneles que capturan a la vez comparten la carpeta .parcial.
                 prefijo: perfil.chars().filter(char::is_ascii_alphanumeric).collect(),
                 ..Default::default()
             })),
@@ -643,7 +642,7 @@ pub struct Reading {
     pub generating: Option<bool>,
     /// How the page tells that it finished, from its spec.
     pub completion_kind: Option<String>,
-    /// How long the answer had been still, in milliseconds.
+    /// How long an answer has to be still to count as finished, in milliseconds, from its spec.
     pub quiescence_ms: Option<i64>,
     /// The model the page says it used.
     pub model_label: Option<Text>,
@@ -1653,7 +1652,7 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
         Ok((estado, cola))
     }
 
-    /// DIA-001: el diagnóstico de selectores, de solo lectura, tal como lo arma el script.
+    /// El diagnóstico de selectores, de solo lectura, tal como lo arma el script.
     pub(crate) async fn diagnostico(&self, spec: &Spec) -> Result<Value, Error> {
         self.correr("diagnostico", spec, &[], ESPERA_DIAGNOSTICO)
             .await
@@ -1879,8 +1878,7 @@ fn unir(partes: &[&Text]) -> Text {
     Text::from_utf16(&u)
 }
 
-/// El origen de una URL (esquema y autoridad), como Uri.GetLeftPart(UriPartial.Authority).
-/// Sin usuario ni clave y sin el puerto por defecto, que Uri también quita; sin esquema o sin host, error.
+/// El origen de una URL (esquema y autoridad), sin usuario ni clave y sin el puerto por defecto; sin esquema o sin host, error.
 fn origen(url: &str) -> Result<String, Error> {
     let error = || Error::BadAddress { url: url.into() };
     let (esquema, resto) = url.split_once("://").ok_or_else(error)?;
@@ -2075,8 +2073,7 @@ mod pruebas {
         std::fs::remove_dir_all(&carpeta).unwrap();
     }
 
-    /// La regla de invocaciones de skill de pagina.js y de enviar.js es la misma, y la misma
-    /// de la app que compara lo pegado; el comportamiento en la página lo prueba la app.
+    /// La regla de invocaciones de skill de pagina.js y de enviar.js es la misma.
     #[test]
     fn la_regla_de_invocaciones_es_la_misma_en_pagina_y_enviar() {
         let regla = r"/^[/@][\p{Alphabetic}\p{N}][\p{Alphabetic}\p{N}\-_.:]*\s+/u";

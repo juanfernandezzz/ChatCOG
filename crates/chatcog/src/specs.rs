@@ -535,10 +535,6 @@ mod pruebas {
                 "button[data-pel-click=chat_send_message]",
             ),
             (
-                ["responseRoot", "selector"],
-                "[data-hatch-vt-pane=chat-feed]",
-            ),
-            (
                 ["assistantMessage", "selector"],
                 "[data-message-role=assistant]",
             ),

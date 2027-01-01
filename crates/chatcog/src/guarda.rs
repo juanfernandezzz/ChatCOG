@@ -181,7 +181,7 @@ fn un_pending_send_no_se_copia_ni_se_construye_fuera() {
 fn el_motor_solo_pide_operaciones_permitidas() {
     let c = codigo();
     let panel = de(&c, "panel.rs");
-    let lista = panel.split_once("OPERACIONES: [&str; 7] = [").unwrap().1;
+    let lista = panel.split_once("OPERACIONES: [&str; 6] = [").unwrap().1;
     let operaciones: Vec<&str> = lista
         .split("];")
         .next()
