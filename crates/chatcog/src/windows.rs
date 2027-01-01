@@ -886,6 +886,34 @@ pub(crate) fn devtools(
     Ok(respuesta)
 }
 
+/// Vuelve a poner en marcha una página congelada. Chromium la oculta al congelarla y no la vuelve a mostrar al activarla:
+/// así sus relojes andan, pero no dibuja. Ocultar y mostrar el panel la deja como estaba; uno que la app ocultó sigue así.
+pub(crate) fn descongelar(webview: &WebView) -> Result<(), Error> {
+    let control = webview.controller();
+    let listo = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, _| {
+        let mut visible = BOOL::default();
+        // SAFETY: el controlador es un objeto COM propio; si el panel ya se cerró, contesta un error.
+        unsafe {
+            if control.IsVisible(&mut visible).is_ok() && visible.as_bool() {
+                let _ = control.SetIsVisible(false);
+                let _ = control.SetIsVisible(true);
+            }
+        }
+        Ok(())
+    }));
+    // SAFETY: los HSTRING viven durante la llamada; la vista es válida mientras viva el webview.
+    unsafe {
+        webview.webview().CallDevToolsProtocolMethod(
+            &HSTRING::from("Page.setWebLifecycleState"),
+            &HSTRING::from(r#"{"state":"active"}"#),
+            &listo,
+        )
+    }
+    .map_err(|e| Error::DevToolsCall {
+        message: e.to_string(),
+    })
+}
+
 pub(crate) fn capturar_vista(webview: &WebView) -> Result<Reply<Vec<u8>>, Error> {
     // SAFETY: sin datos iniciales; el flujo es nuestro y vive en el manejador hasta leerlo.
     let flujo = unsafe { SHCreateMemStream(None) }.ok_or(Error::PreviewStream)?;

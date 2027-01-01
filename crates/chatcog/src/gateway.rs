@@ -130,6 +130,8 @@ struct Interior {
     participantes: RefCell<HashMap<String, Participante>>,
     /// Hay una lectura de archivos en curso.
     archivos: Cell<bool>,
+    /// La app apagó el congelado.
+    sin_congelar: Cell<bool>,
 }
 
 /// The pages of several participants, each one under its own id. A clone is the same gateway.
@@ -526,13 +528,59 @@ impl Gateway {
         }
     }
 
-    /// Asks every open page how it is doing, all at once; the one that does not answer in 5 s loses its state.
+    /// Turns on or off [`Gateway::freeze`]; it starts on. Turning it off unfreezes every page.
+    pub fn set_freezing(&self, on: bool) {
+        self.0.sin_congelar.set(!on);
+        if !on {
+            let paneles: Vec<_> = self
+                .0
+                .participantes
+                .borrow()
+                .values()
+                .filter_map(|p| p.panel.clone())
+                .collect();
+            paneles.iter().for_each(|p| p.descongelar());
+        }
+    }
+
+    /// Freezes the page of an id, for when the app already has its text and its files: it stays in memory and does not
+    /// reload when it comes back, but it runs nothing and does not repaint, so it costs no processor. Answers whether it is
+    /// frozen: it is not if the page is writing, if its files are being saved or if [`Gateway::set_freezing`] is off. In a
+    /// page that only tells the end of an answer by being still, that takes its quiet time after the last change.
+    ///
+    /// Whatever the engine does in the page unfreezes it first, without the app asking: paste, read, send, bring it to the
+    /// front, focus it, go to an address, reload it. `poll` skips it and keeps its last state. A page that stays on screen
+    /// without any of that does not answer to the person, so bring it to the front before showing it.
+    pub async fn freeze(&self, id: &str) -> Result<bool, Error> {
+        let (panel, spec) = self.abierto(id)?;
+        if panel.congelada() {
+            return Ok(true);
+        }
+        if self.0.sin_congelar.get() || panel.capturando() {
+            return Ok(false);
+        }
+        let (estado, _) = panel.estado(&spec, 0).await?;
+        // Mientras contestaba, la app pudo apagarlo o pedir los archivos.
+        if estado.generating == Some(true) || self.0.sin_congelar.get() || panel.capturando() {
+            return Ok(false);
+        }
+        panel.congelar().await
+    }
+
+    /// Whether the page of an id is frozen.
+    pub fn is_frozen(&self, id: &str) -> bool {
+        self.panel(id).is_some_and(|p| p.congelada())
+    }
+
+    /// Asks every open page how it is doing, all at once; the one that does not answer in 5 s loses its state. It leaves
+    /// the frozen ones as they are, with their last state.
     pub async fn poll(&self) {
         let abiertos: Vec<_> = self
             .0
             .participantes
             .borrow()
             .iter()
+            .filter(|(_, p)| !p.panel.as_ref().is_some_and(|p| p.congelada()))
             .filter_map(|(id, p)| {
                 Some((
                     id.clone(),
@@ -801,6 +849,8 @@ mod tests {
             assert_eq!(h.new_chat("x").await, Err(Error::PanelClosed));
             assert_eq!(h.why_no_composer("x").await, Some(Error::PanelClosed));
             assert_eq!(h.attach("x", &[]).await, Err(Error::PanelClosed));
+            assert_eq!(h.freeze("x").await, Err(Error::PanelClosed));
+            assert!(!h.is_frozen("x"));
             let r = h.paste(&[("x".into(), "a".into())], Duration::ZERO).await;
             assert_eq!(r[0].1, Err(PasteError::Failed(Error::PanelClosed)));
             let l = h.read(&i).await;

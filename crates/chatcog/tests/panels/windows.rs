@@ -409,6 +409,8 @@ async fn grupos(a: &mut Anotador, ventana: Rc<Ventana>, datos: &Path) -> Res {
     a.grupo("techo externo", r);
     let r = surrogate_suelto(a, &b, &p).await;
     a.grupo("surrogate suelto", r);
+    let r = congelar(a, &b).await;
+    a.grupo("congelar", r);
     let r = descripciones_en_vivo(a, &b).await;
     a.grupo("descripciones en vivo", r);
     let r = sin_compositor(a, &b).await;
@@ -1829,6 +1831,121 @@ async fn sin_compositor(a: &mut Anotador, b: &Banco) -> Res {
             && pegado == Err(PasteError::NoComposer),
         "un compositor que falta dice por qué",
         &format!("{causas:?}, {pegado:?}"),
+    );
+    b.web.close(id);
+    Ok(())
+}
+
+/// Una página congelada no corre nada, no se recarga al volver, y toda operación la despierta y termina a tiempo.
+async fn congelar(a: &mut Anotador, b: &Banco) -> Res {
+    let id = "prueba-h";
+    let s = con_campo(
+        SPEC_ENVIO,
+        &["completion", "quiescenceMs"],
+        Value::Integer(300),
+    )?;
+    let p = b.abrir(id, "turnos.html", &s).await?;
+    // El hueco más largo entre dos vueltas de un reloj de 20 ms: lo que la página estuvo detenida.
+    p.run_script(
+        "window.hueco = 0; window.ultima = Date.now(); window.cuadros = 0; \
+         setInterval(() => { const t = Date.now(); hueco = Math.max(hueco, t - ultima); ultima = t; }, 20); \
+         (function g() { cuadros++; requestAnimationFrame(g); })(); responder('hola')",
+    )
+    .await?;
+    let escribiendo = b.web.freeze(id).await;
+    sleep(Duration::from_millis(600)).await?;
+    b.web.poll().await;
+    let antes = b.web.state(id);
+    let navegaciones = p.navigations();
+    p.run_script("hueco = 0; 'ok'").await?;
+    let congelada = b.web.freeze(id).await;
+    sleep(Duration::from_millis(1500)).await?;
+    b.web.poll().await;
+    let sigue = b.web.is_frozen(id);
+    let despues = b.web.state(id);
+    a.anotar(
+        escribiendo == Ok(false) && congelada == Ok(true) && sigue && antes.is_some(),
+        "se congela una página quieta, y no una que escribe",
+        &format!("escribiendo {escribiendo:?}, quieta {congelada:?}, tras el sondeo {sigue}"),
+    );
+    a.anotar(
+        antes == despues,
+        "el sondeo salta la congelada y conserva su estado",
+        &format!("antes {antes:?}, después {despues:?}"),
+    );
+    let reloj = Instant::now();
+    let leida = b.leer(id).await;
+    let ms = reloj.elapsed().as_millis();
+    let despierta = !b.web.is_frozen(id);
+    sleep(Duration::from_millis(300)).await?;
+    let visto = p
+        .run_script("window.c0 = cuadros; JSON.stringify([hueco, document.visibilityState])")
+        .await?;
+    sleep(Duration::from_millis(300)).await?;
+    let dibuja = p.run_script("cuadros > c0").await?;
+    let visto = cadena(&visto).unwrap_or_default();
+    let hueco: i64 = visto
+        .trim_start_matches('[')
+        .split(',')
+        .next()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    a.anotar(
+        hueco >= 1000 && navegaciones == p.navigations(),
+        "congelada no corre nada, y no se recarga al volver",
+        &format!("detenida {hueco} ms"),
+    );
+    a.anotar(
+        txt(Some(&leida.text)) == "hola"
+            && ms < 3000
+            && despierta
+            && visto.ends_with("\"visible\"]")
+            && dibuja == "true",
+        "leer la despierta, termina a tiempo y la página vuelve a dibujar",
+        &format!("{ms} ms, {visto}, dibuja {dibuja}"),
+    );
+    // Cada una, desde una página congelada.
+    let mut mal = Vec::new();
+    for nombre in [
+        "pegar",
+        "al frente",
+        "foco",
+        "recargar",
+        "navegar",
+        "apagar",
+    ] {
+        // Después de escribir o de cargar, la página necesita su tiempo de quietud.
+        let limite = Instant::now() + Duration::from_secs(5);
+        while b.web.freeze(id).await != Ok(true) && Instant::now() < limite {
+            sleep(Duration::from_millis(100)).await?;
+        }
+        let lista = b.web.is_frozen(id);
+        let reloj = Instant::now();
+        let bien = match nombre {
+            "pegar" => b.pegar(id, &"a".into(), ESPERA_PEGAR).await.is_ok(),
+            "al frente" => {
+                p.bring_to_front();
+                true
+            }
+            "foco" => p.focus().is_ok(),
+            "recargar" => p.reload().await.is_ok(),
+            "navegar" => p.navigate(&format!("{ORIGEN}turnos.html")).await.is_ok(),
+            _ => {
+                b.web.set_freezing(false);
+                true
+            }
+        };
+        let ms = reloj.elapsed().as_millis();
+        if !(lista && bien && !b.web.is_frozen(id) && ms < 5000) {
+            mal.push(format!("{nombre}: congelada {lista}, bien {bien}, {ms} ms"));
+        }
+    }
+    let apagado = b.web.freeze(id).await;
+    b.web.set_freezing(true);
+    a.anotar(
+        mal.is_empty() && apagado == Ok(false),
+        "toda operación despierta a la página, y con el interruptor apagado no se congela",
+        &format!("mal {mal:?}, apagado {apagado:?}"),
     );
     b.web.close(id);
     Ok(())

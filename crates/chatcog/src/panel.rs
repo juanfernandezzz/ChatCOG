@@ -442,6 +442,7 @@ pub(crate) fn enganchar(
         emergente,
         contenedor,
         a_la_vista,
+        congelada: Cell::new(false),
         de_prueba: comun.paginas_de_prueba.is_some(),
         descargas: comun.descargas.clone(),
         caidas,
@@ -607,6 +608,8 @@ pub struct Panel {
     contenedor: isize,
     /// Si es el que se ve. Un panel que no se ve no se queda con el teclado.
     a_la_vista: Rc<Cell<bool>>,
+    /// Se pidió congelar la página y nada la descongeló después.
+    congelada: Cell<bool>,
     /// Abierto con las páginas de prueba: solo así se puede borrar el perfil entero.
     de_prueba: bool,
     /// Las descargas del panel (las mismas de Comun).
@@ -762,6 +765,7 @@ impl Panel {
     /// came, the error is `Error::Page` with the message `load-failed:N`, where N is the WebErrorStatus of WebView2.
     // Un cierre de sesión se bloquea antes de navegar: WebView2 cuenta Navigate como iniciada por la persona.
     pub fn navigate(&self, url: &str) -> impl Future<Output = Result<(), Error>> + use<> {
+        self.descongelar();
         let bloqueada = Error::SignOutBlocked { url: url.into() };
         let (nav, antes) = (self.nav.clone(), self.blocked());
         let carga = if !se_puede_abrir(url) {
@@ -801,6 +805,7 @@ impl Panel {
     /// Reloads the page and ends when it loaded, with the same errors as `navigate`; it works on a page that does not
     /// answer.
     pub fn reload(&self) -> Reply<()> {
+        self.descongelar();
         let (enviar, respuesta) = channel();
         self.nav.borrow_mut().esperar(None, enviar);
         if let Err(e) = self.webview.reload() {
@@ -850,6 +855,7 @@ impl Panel {
 
     /// Gives the keyboard to the page.
     pub fn focus(&self) -> Result<(), Error> {
+        self.descongelar();
         self.webview.focus().map_err(Error::system)
     }
 
@@ -872,8 +878,15 @@ impl Panel {
         self.ejecutar_o(js, wait, Error::ScriptTimeout { wait })
     }
 
-    /// Ejecuta con `techo`; si vence, responde `error`.
+    /// Ejecuta con `techo`; si vence, responde `error`. En una página congelada los relojes no andan y lo que los espera
+    /// no termina: se descongela en cada pedido, así una operación en curso sigue aunque la congelen a la mitad.
     fn ejecutar_o(&self, js: &str, techo: Duration, error: Error) -> Reply<String> {
+        self.descongelar();
+        self.evaluar(js, techo, error)
+    }
+
+    /// Como `ejecutar_o`, sin descongelar: solo para el sondeo, que contesta sin esperar a ningún reloj.
+    fn evaluar(&self, js: &str, techo: Duration, error: Error) -> Reply<String> {
         let (enviar, respuesta) = channel();
         let enviar = Mutex::new(Some(enviar));
         let r = self
@@ -1009,7 +1022,12 @@ impl Panel {
         };
         let ejecutar = |js: &str| {
             let resta = limite.saturating_duration_since(Instant::now());
-            self.ejecutar_o(js, resta.min(SCRIPT_TIMEOUT), vencida.clone())
+            let techo = resta.min(SCRIPT_TIMEOUT);
+            if op == "estado" {
+                self.evaluar(js, techo, vencida.clone())
+            } else {
+                self.ejecutar_o(js, techo, vencida.clone())
+            }
         };
         while ejecutar("typeof window.__chatcog").await? != "\"object\"" {
             let r = ejecutar(&format!("{MARKDOWN_JS}\n{PAGINA_JS}\n;'ok'")).await?;
@@ -1321,6 +1339,7 @@ impl Panel {
 
     /// Puts the page above the other panels; they keep running.
     pub fn bring_to_front(&self) {
+        self.descongelar();
         self.a_la_vista.set(true);
         windows::apilar(self.contenedor, true);
     }
@@ -1372,6 +1391,7 @@ impl Panel {
 
     /// Como `devtools`, para lo que el motor hace en cualquier página.
     fn pedir_a_devtools(&self, metodo: &str, parametros: &str) -> Reply<String> {
+        self.descongelar();
         match windows::devtools(&self.webview, metodo, parametros) {
             Ok(r) => r.with_timeout(
                 SCRIPT_TIMEOUT,
@@ -1384,8 +1404,52 @@ impl Panel {
         }
     }
 
+    /// Congela la página: sigue en memoria y no corre nada hasta que algo la descongele. Responde si quedó congelada.
+    // `Page.setWebLifecycleState` es el estado «frozen» de Page Lifecycle:
+    // https://developer.chrome.com/docs/web-platform/page-lifecycle-api
+    pub(crate) async fn congelar(&self) -> Result<bool, Error> {
+        // Antes de pedirlo: lo que llegue mientras tanto la descongela después.
+        if !self.congelada.replace(true) {
+            let wait = ESPERA_CORTA;
+            let method = "Page.setWebLifecycleState";
+            let pedido = windows::devtools(&self.webview, method, r#"{"state":"frozen"}"#);
+            let hecho = async {
+                let error = Error::DevToolsTimeout {
+                    method: method.into(),
+                    wait,
+                };
+                pedido?.with_timeout(wait, error).await
+            };
+            if let Err(e) = hecho.await {
+                // No se sabe si llegó a congelarse.
+                self.descongelar();
+                return Err(e);
+            }
+        }
+        Ok(self.congelada.get())
+    }
+
+    /// Lo primero de toda operación sobre la página. No espera: lo que venga después llega después.
+    pub(crate) fn descongelar(&self) {
+        if self.congelada.replace(false)
+            && let Err(e) = windows::descongelar(&self.webview)
+        {
+            eprintln!("The page could not be unfrozen: {e}");
+        }
+    }
+
+    pub(crate) fn congelada(&self) -> bool {
+        self.congelada.get()
+    }
+
+    /// Hay una captura de archivos en curso, que espera descargas de la página.
+    pub(crate) fn capturando(&self) -> bool {
+        self.descargas.borrow().carpeta.is_some()
+    }
+
     /// A picture of the page as it looks now, in PNG.
     pub fn preview(&self) -> Reply<Vec<u8>> {
+        self.descongelar();
         match windows::capturar_vista(&self.webview) {
             Ok(r) => r.with_timeout(
                 SCRIPT_TIMEOUT,
@@ -1402,6 +1466,7 @@ impl Panel {
         if !self.en_pagina_de_prueba() {
             return fallida(Error::TestPagesOnly);
         }
+        self.descongelar();
         match windows::borrar_datos(&self.webview) {
             Ok(r) => r.with_timeout(
                 SCRIPT_TIMEOUT,
@@ -1702,6 +1767,7 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
         let Some(cfg) = campo(&spec.valor, "informeEnIframe") else {
             return Ok(None);
         };
+        self.descongelar();
         let frame = texto_de(campo(cfg, "frameUrl")).unwrap_or_default();
         let contenido = match campo(cfg, "contenido") {
             Some(Value::Text(t)) => t.clone(),
