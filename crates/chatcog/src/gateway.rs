@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
@@ -22,6 +22,7 @@ use crate::{Text, specs};
 /// Tres lecturas vacías seguidas: un editor puede restaurar un borrador propio después de navegar.
 const LECTURAS_VACIAS: u32 = 3;
 const ENTRE_LECTURAS: Duration = Duration::from_millis(300);
+/// Lo que puede tardar en total abrir un chat nuevo.
 const ESPERA_CHAT_NUEVO: Duration = Duration::from_secs(60);
 /// Lo que se espera a que aparezca el botón que abre un chat nuevo: 50 veces cada 200 ms.
 const INTENTOS_BOTON: u32 = 50;
@@ -157,6 +158,25 @@ async fn todos<F: Future>(futuros: impl IntoIterator<Item = F>) -> Vec<F::Output
     .await
 }
 
+/// Espera un futuro hasta `espera`, aunque algo de adentro tarde más; None si venció.
+async fn con_limite<T>(espera: Duration, f: impl Future<Output = T>) -> Option<T> {
+    let (mut f, mut reloj) = (pin!(f), pin!(sleep(espera)));
+    std::future::poll_fn(|cx| match f.as_mut().poll(cx) {
+        Poll::Ready(v) => Poll::Ready(Some(v)),
+        Poll::Pending => reloj.as_mut().poll(cx).map(|_| None),
+    })
+    .await
+}
+
+/// Pulsa el botón que abre un chat nuevo en cuanto aparece. La página tampoco lo pulsa después de `limite`.
+async fn pulsar_chat_nuevo(panel: &Panel, spec: &Spec, limite: Instant) {
+    for _ in 0..INTENTOS_BOTON {
+        if panel.pulsar_chat_nuevo(spec, limite).await || sleep(ENTRE_INTENTOS).await.is_err() {
+            return;
+        }
+    }
+}
+
 /// Lo que respondió enviar.js, o por qué no respondió. Un estado que no se conoce pudo ser un clic.
 fn resultado(r: Result<(String, bool), ErrorEnvio>) -> SendOutcome {
     let (estado, seen) = match r {
@@ -243,40 +263,42 @@ impl Gateway {
         self.0.participantes.borrow().get(id)?.panel.clone()
     }
 
-    /// Presses the button that opens a new chat, on the pages whose description has one.
+    /// Presses the button that opens a new chat, on the pages whose description has one. It takes up to 60 s.
     pub async fn press_new_chat(&self, id: &str) {
         let Ok((panel, spec)) = self.abierto(id) else {
             return;
         };
-        for _ in 0..INTENTOS_BOTON {
-            if panel.pulsar_chat_nuevo(&spec).await || sleep(ENTRE_INTENTOS).await.is_err() {
-                return;
-            }
-        }
+        let limite = Instant::now() + ESPERA_CHAT_NUEVO;
+        con_limite(ESPERA_CHAT_NUEVO, pulsar_chat_nuevo(&panel, &spec, limite)).await;
     }
 
-    /// Opens a new chat and waits until it stays empty.
+    /// Opens a new chat and waits until it stays empty, up to 60 s in all.
     pub async fn new_chat(&self, id: &str) -> Result<(), Error> {
         let (panel, spec) = self.abierto(id)?;
-        panel.navigate(&spec.url()).await?;
-        self.press_new_chat(id).await;
         let limite = Instant::now() + ESPERA_CHAT_NUEVO;
-        let mut vacias = 0;
-        loop {
-            let compositor = panel.leer_compositor(&spec).await;
-            let chat = panel.chat_vacio(&spec).await;
-            vacias = match (compositor, chat) {
-                (Ok(Some(t)), Ok(Some(true))) if vacio(&t) => vacias + 1,
-                // La página todavía está cargando, o tiene algo: se vuelve a contar.
-                _ => 0,
-            };
-            if vacias >= LECTURAS_VACIAS {
-                return Ok(());
+        let abrir = async {
+            panel.navigate(&spec.url()).await?;
+            pulsar_chat_nuevo(&panel, &spec, limite).await;
+            let mut vacias = 0;
+            loop {
+                let compositor = panel.leer_compositor(&spec).await;
+                let chat = panel.chat_vacio(&spec).await;
+                vacias = match (compositor, chat) {
+                    (Ok(Some(t)), Ok(Some(true))) if vacio(&t) => vacias + 1,
+                    // La página todavía está cargando, o tiene algo: se vuelve a contar.
+                    _ => 0,
+                };
+                if vacias >= LECTURAS_VACIAS {
+                    return Ok(());
+                }
+                sleep(ENTRE_LECTURAS)
+                    .await
+                    .map_err(|_| Error::ChatNotEmpty)?;
             }
-            if Instant::now() > limite || sleep(ENTRE_LECTURAS).await.is_err() {
-                return Err(Error::ChatNotEmpty);
-            }
-        }
+        };
+        con_limite(ESPERA_CHAT_NUEVO, abrir)
+            .await
+            .unwrap_or(Err(Error::ChatNotEmpty))
     }
 
     /// Whether the chat has no messages; None if the page cannot tell.
@@ -612,6 +634,24 @@ mod tests {
         assert_eq!(r, [1, 2]);
         assert_eq!(*orden.borrow(), [2]);
         assert!(correr(todos(Vec::<std::future::Ready<()>>::new())).is_empty());
+    }
+
+    #[test]
+    fn el_limite_corta_aunque_cada_intento_tarde() {
+        let desde = Instant::now();
+        let r = correr(con_limite(Duration::from_millis(100), async {
+            for _ in 0..INTENTOS_BOTON {
+                // Una página trabada: cada intento se queda esperando.
+                sleep(ENTRE_INTENTOS).await.unwrap();
+            }
+        }));
+        let tardo = desde.elapsed();
+        assert_eq!(r, None);
+        assert!(tardo < Duration::from_secs(1), "{tardo:?}");
+        // Lo que termina antes no espera al límite.
+        let desde = Instant::now();
+        assert_eq!(correr(con_limite(ESPERA_CHAT_NUEVO, async { 7 })), Some(7));
+        assert!(desde.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

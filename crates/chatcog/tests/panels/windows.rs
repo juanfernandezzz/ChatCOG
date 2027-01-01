@@ -1352,6 +1352,21 @@ async fn perfiles(a: &mut Anotador, b: &Banco, p: &Panel) -> Res {
         &format!("{pegado:?}; {envio:?}"),
     );
 
+    // Un chat nuevo: se pulsa su botón una vez y se espera a que quede vacío.
+    let boton = json::parse(r##"{"boton":"#nuevo"}"##).ok_or("no es JSON")?;
+    b.describir(
+        "prueba-a",
+        "turnos.html",
+        &con_campo(SPEC_ENVIO, &["nuevaConversacion"], boton)?,
+    )?;
+    let nuevo = b.web.new_chat("prueba-a").await;
+    let veces = p.run_script("window.nuevos").await?;
+    a.anotar(
+        nuevo == Ok(()) && veces == "1",
+        "un chat nuevo pulsa su botón una sola vez",
+        &format!("{nuevo:?}, veces {veces}"),
+    );
+
     // Si la página rechaza el pedido antes de pulsar, no se envió y se puede volver a pedir; si no contesta, no se sabe.
     b.llevar("prueba-a", "turnos.html", SPEC_ENVIO).await?;
     let pegado = b.pegar("prueba-a", &"hola".into(), ESPERA_PEGAR).await;

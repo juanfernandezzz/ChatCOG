@@ -8,6 +8,7 @@
   <main id="chat"></main>
   <textarea id="compositor" rows="6" cols="60"></textarea>
   <button id="enviar" type="button">Enviar</button>
+  <button id="nuevo" type="button" onclick="window.nuevos = (window.nuevos || 0) + 1">Chat nuevo</button>
   <script>
     const compositor = document.getElementById("compositor");
     function agregar(clase, texto) {

@@ -872,7 +872,8 @@ impl Panel {
 
     /// Pulsa el botón que abre un chat nuevo (`nuevaConversacion.boton` de la descripción): Muse abre en «Chat
     /// principal» y el suyo es un chat paralelo. false si todavía no está; true si se pulsó o no hay botón que pulsar.
-    pub(crate) async fn pulsar_chat_nuevo(&self, spec: &Spec) -> bool {
+    /// Una página trabada que lo corre después de `limite` ya no lo pulsa.
+    pub(crate) async fn pulsar_chat_nuevo(&self, spec: &Spec, limite: Instant) -> bool {
         let Some(boton @ Value::Text(_)) =
             campo(&spec.valor, "nuevaConversacion").and_then(|n| campo(n, "boton"))
         else {
@@ -881,7 +882,11 @@ impl Panel {
         // El selector va como literal JSON (escapado), no la descripción entera.
         let mut js = b"(()=>{const b=document.querySelector(".to_vec();
         json::write(boton, &mut js);
-        js.extend_from_slice(b"); if(!b) return false; b.click(); return true;})()");
+        let vence = vence_en(limite);
+        js.extend_from_slice(
+            format!("); if(!b||Date.now()>={vence}) return false; b.click(); return true;}})()")
+                .as_bytes(),
+        );
         self.ejecutar(&String::from_utf8_lossy(&js))
             .await
             .is_ok_and(|r| r == "true")
