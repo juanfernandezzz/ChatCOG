@@ -442,7 +442,6 @@ pub(crate) fn enganchar(
         emergente,
         contenedor,
         a_la_vista,
-        congelada: Cell::new(false),
         de_prueba: comun.paginas_de_prueba.is_some(),
         descargas: comun.descargas.clone(),
         caidas,
@@ -458,6 +457,8 @@ pub(crate) fn enganchar(
 pub(crate) struct Caidas {
     pub(crate) renderer: Cell<u64>,
     pub(crate) navegador: Cell<bool>,
+    /// Se pidió congelar la página y nada la descongeló después. Va aquí porque la que se recarga tras una caída ya no lo está.
+    pub(crate) congelada: Cell<bool>,
 }
 
 /// El tipo de ProcessFailed como lo nombra WebView2 (COREWEBVIEW2_PROCESS_FAILED_KIND).
@@ -608,8 +609,6 @@ pub struct Panel {
     contenedor: isize,
     /// Si es el que se ve. Un panel que no se ve no se queda con el teclado.
     a_la_vista: Rc<Cell<bool>>,
-    /// Se pidió congelar la página y nada la descongeló después.
-    congelada: Cell<bool>,
     /// Abierto con las páginas de prueba: solo así se puede borrar el perfil entero.
     de_prueba: bool,
     /// Las descargas del panel (las mismas de Comun).
@@ -1409,7 +1408,7 @@ impl Panel {
     // https://developer.chrome.com/docs/web-platform/page-lifecycle-api
     pub(crate) async fn congelar(&self) -> Result<bool, Error> {
         // Antes de pedirlo: lo que llegue mientras tanto la descongela después.
-        if !self.congelada.replace(true) {
+        if !self.caidas.congelada.replace(true) {
             let wait = ESPERA_CORTA;
             let method = "Page.setWebLifecycleState";
             let pedido = windows::devtools(&self.webview, method, r#"{"state":"frozen"}"#);
@@ -1426,12 +1425,12 @@ impl Panel {
                 return Err(e);
             }
         }
-        Ok(self.congelada.get())
+        Ok(self.congelada())
     }
 
     /// Lo primero de toda operación sobre la página. No espera: lo que venga después llega después.
     pub(crate) fn descongelar(&self) {
-        if self.congelada.replace(false)
+        if self.caidas.congelada.replace(false)
             && let Err(e) = windows::descongelar(&self.webview)
         {
             eprintln!("The page could not be unfrozen: {e}");
@@ -1439,7 +1438,7 @@ impl Panel {
     }
 
     pub(crate) fn congelada(&self) -> bool {
-        self.congelada.get()
+        self.caidas.congelada.get()
     }
 
     /// Hay una captura de archivos en curso, que espera descargas de la página.
@@ -1740,7 +1739,8 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
                     }
                 };
                 l.text = tras(&l.text, texto);
-                l.markdown = Some(tras(&l.markdown.take().unwrap_or_default(), markdown));
+                // Si falta el de una parte no va ninguno: a medias parecería entero.
+                l.markdown = l.markdown.take().zip(markdown).map(|(a, m)| tras(&a, m));
                 let antes = l.html.take().unwrap_or_default();
                 l.html = Some(unir(&[&antes, &Text::from("\n"), &html]));
                 l
@@ -1763,7 +1763,7 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
     async fn leer_informe_en_iframe(
         &self,
         spec: &Spec,
-    ) -> Result<Option<(Text, Text, Text)>, Error> {
+    ) -> Result<Option<(Text, Option<Text>, Text)>, Error> {
         let Some(cfg) = campo(&spec.valor, "informeEnIframe") else {
             return Ok(None);
         };
@@ -1796,10 +1796,16 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
             })
             .ok_or(Error::FrameNotJson { answer: crudo })?;
         let t = |k: &str| match campo(&v, k) {
-            Some(Value::Text(t)) => t.clone(),
-            _ => Text::default(),
+            Some(Value::Text(t)) => Some(t.clone()),
+            _ => None,
         };
-        Ok((v != Value::Null).then(|| (t("texto"), t("markdown"), t("html"))))
+        Ok((v != Value::Null).then(|| {
+            (
+                t("texto").unwrap_or_default(),
+                t("markdown"),
+                t("html").unwrap_or_default(),
+            )
+        }))
     }
 
     fn vista(&self) -> webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2 {

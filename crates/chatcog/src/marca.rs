@@ -21,7 +21,11 @@ fn sin_final(t: &[u16], sobra: impl Fn(u16) -> bool) -> &[u16] {
     &t[..t.iter().rposition(|&u| !sobra(u)).map_or(0, |i| i + 1)]
 }
 
-/// Dónde empieza la marca, si `t` termina justo con ella. Los espacios no cuentan, y tampoco la barra con la que Markdown
+fn de_palabra(u: u16) -> bool {
+    char::from_u32(u.into()).is_some_and(char::is_alphanumeric)
+}
+
+/// Dónde empieza la marca, si `t` termina justo con ella y no es el final de una palabra («BACKEND» con «END»). Los espacios no cuentan, y tampoco la barra con la que Markdown
 /// escapa un signo.
 fn donde(t: &[u16], marca: &[u16]) -> Option<usize> {
     let mut i = t.len();
@@ -36,7 +40,8 @@ fn donde(t: &[u16], marca: &[u16]) -> Option<usize> {
             }
         }
     }
-    (i < t.len()).then_some(i)
+    let en_palabra = i > 0 && i < t.len() && de_palabra(t[i - 1]) && de_palabra(t[i]);
+    (i < t.len() && !en_palabra).then_some(i)
 }
 
 /// El texto sin la marca con la que termina; None si no termina con ella. Una marca sin letras ni números no se busca.
@@ -68,7 +73,10 @@ pub(crate) fn sin_marca(texto: &Text, marca: &Text) -> Option<Text> {
         .rposition(|&u| u == 10)
         .map_or(0, |i| i + 1);
     let comienzo = &t[linea..inicio];
-    let antes = if comienzo.iter().all(|&u| blanco(u) || es(u, COMIENZO)) && !comienzo.is_empty() {
+    // Con dos bordes ya hay una celda de la respuesta en la línea.
+    let celdas = comienzo.iter().filter(|&&u| u == u16::from(b'|')).count() > 1;
+    let suyo = !celdas && comienzo.iter().all(|&u| blanco(u) || es(u, COMIENZO));
+    let antes = if suyo && !comienzo.is_empty() {
         &t[..linea]
     } else {
         &t[..inicio]
@@ -111,6 +119,9 @@ mod tests {
             ("", "[[FIN]]", None),
             ("Hola.", "", None),
             ("Hola ***", "***", None),
+            // El final de una palabra no es la marca.
+            ("Corrige el BACKEND", "END", None),
+            ("Un DELFIN", "**FIN**", None),
             // Solo la última de dos.
             ("a [[FIN]] b [[FIN]]", "[[FIN]]", Some("a [[FIN]] b")),
             ("Son 42 FIN", "FIN", Some("Son 42")),
@@ -138,6 +149,7 @@ mod tests {
             ("```\nx\n```\n\nFIN", "FIN", "```\nx\n```"),
             ("**Importante FIN**", "FIN", "**Importante**"),
             ("| a | FIN |", "FIN", "| a | |"),
+            ("| a |\n| --- |\n| - | FIN", "FIN", "| a |\n| --- |\n| - |"),
         ] {
             assert_eq!(quita(texto, marca).as_deref(), Some(queda), "{texto:?}");
         }

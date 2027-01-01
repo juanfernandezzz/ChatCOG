@@ -16,7 +16,7 @@ window.__chatcogMarkdown ??= (() => {
         if (/[\\`~\]<&*_]/.test(t))
             t = t.replace(/\\(?=[!-/:-@[-`{-~])/g, "\\\\")
                 .replace(/`|~~|\](?=\()|<(?=[a-z/!?])|&(?=#?\w+;)|(?<!\s)\*|\*(?!\s)|(?<![\p{L}\p{N}])_(?!\s)|(?<!\s)_(?![\p{L}\p{N}])/giu, "\\$&");
-        return alComienzo ? t.replace(/^(?:#{1,6}(?=\s|$)|[-+*](?=\s|$)|>|(?:-{3,}|={3,})$)/, "\\$&").replace(/^(\d{1,9})([.)])(?=\s|$)/, "$1\\$2") : t;
+        return alComienzo ? t.replace(/^(?:#{1,6}(?=\s|$)|[-+*](?=\s|$)|>|(?:-+|=+)$)/, "\\$&").replace(/^(\d{1,9})([.)])(?=\s|$)/, "$1\\$2") : t;
     }
     class Salida {
         partes = [];
@@ -176,7 +176,7 @@ window.__chatcogMarkdown ??= (() => {
     // Un <pre> trae a veces el nombre del lenguaje y el botón de copiar junto al código: si hay un <code>, el código es ese.
     function bloqueDeCodigo(el) {
         const propio = [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.data.trim() !== "");
-        const codigos = propio ? [] : [...el.querySelectorAll("code, .cm-content")];
+        const codigos = propio ? [] : [...el.querySelectorAll("code, .cm-content")].filter((c, _, todos) => !todos.some((o) => o !== c && o.contains(c)));
         const t = (codigos.length ? codigos.map(lineas).join("\n") : lineas(el)).replace(/\n+$/, "");
         return { t, l: lenguaje(codigos[0], el, el.parentElement) };
     }
@@ -235,7 +235,8 @@ window.__chatcogMarkdown ??= (() => {
         s.saltar(PARRAFO);
     }
     // La fórmula como la escribió la IA: KaTeX y MathML la guardan junto a la que se ve, donde x² se lee «x2».
-    // shortcut: una fórmula sin esa anotación ni MathML sale como texto corrido; si un proveedor la da así, leer sus spans.
+    // shortcut: sin esa anotación, de MathML salen los índices y las fracciones, y lo demás es texto corrido; si un proveedor da
+    // las fórmulas así, leer lo que le falte.
     function formula(s, el) {
         const tex = el.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim();
         if (!tex)
@@ -266,8 +267,14 @@ window.__chatcogMarkdown ??= (() => {
             indice(s, INDICES[tag], el);
         else if (INDICES_MATHML[tag]) {
             const [base, ...otros] = el.children;
-            recorrer(s, base);
+            if (base)
+                recorrer(s, base);
             otros.forEach((h, i) => indice(s, INDICES_MATHML[tag][i], h, recorrer));
+        }
+        // Un medio es «1/2», no «12».
+        else if (tag === "mfrac") {
+            const partes = Array.from(el.children, (h) => enLinea(h, " ", [], recorrer));
+            s.crudo(partes.map((p) => /^[\p{L}\p{N}.,]*$/u.test(p) ? p : `(${p})`).join("/"));
         }
         else if (marca) {
             if (s.puestas.includes(marca) || s.heredadas?.includes(marca) || el.firstElementChild && el.querySelector(CON_BLOQUES))
@@ -277,12 +284,16 @@ window.__chatcogMarkdown ??= (() => {
             s.cerrar();
         }
         else if (tag === "A") {
-            const t = ["http:", "https:", "mailto:"].includes(el.protocol) ? enLinea(el, " ", s.puestas) : "";
+            let t = ["http:", "https:", "mailto:"].includes(el.protocol) ? enLinea(el, " ", s.puestas) : "";
             if (!t)
                 return hijos();
+            // Un corchete sin su pareja cortaría el enlace.
+            if (!t.includes("`") && /[[\]]/.test(t.replace(/\[[^[\]]*\]/g, "")))
+                t = t.replace(/(?<!\\)[[\]]/g, "\\$&");
             s.crudo(`[${t}](${/[()]/.test(el.href) ? `<${el.href}>` : el.href})`);
         }
-        else if (tag === "PRE" || /\bcm-content\b/.test(clase)) {
+        // Un <code> de varias líneas es un bloque aunque no esté en un <pre>.
+        else if (tag === "PRE" || /\bcm-content\b/.test(clase) || tag === "CODE" && s.corte === null && /\S\s*\n\s*\S/.test(lineas(el))) {
             const { t, l } = bloqueDeCodigo(el);
             if (t.trim() === "")
                 return;
@@ -293,7 +304,7 @@ window.__chatcogMarkdown ??= (() => {
         }
         else if (tag === "CODE" || tag === "KBD" || tag === "SAMP") {
             if (!sinTexto(el))
-                s.crudo(codigoEnLinea(el.textContent));
+                s.crudo(codigoEnLinea(lineas(el)));
         }
         else if (tag === "BR")
             s.saltar(s.salto === CORTE ? PARRAFO : CORTE);
@@ -331,9 +342,15 @@ window.__chatcogMarkdown ??= (() => {
         else
             hijos();
     }
+    // null si no se pudo: el Markdown es un agregado, y sin él la respuesta se lee igual.
     return (raiz) => {
-        const s = new Salida();
-        recorrer(s, raiz);
-        return s.partes.join("");
+        try {
+            const s = new Salida();
+            recorrer(s, raiz);
+            return s.partes.join("");
+        }
+        catch {
+            return null;
+        }
     };
 })();

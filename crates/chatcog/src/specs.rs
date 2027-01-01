@@ -17,7 +17,7 @@ pub fn check(specs: &str) -> Result<(), Error> {
     let error = |id: &str, campo: &str| Error::Page {
         message: format!("specs-invalid:{id}:{campo}"),
     };
-    let v = json::parse(specs).ok_or_else(|| error("", "json"))?;
+    let v = json::parse(sin_bom(specs)).ok_or_else(|| error("", "json"))?;
     let Some(Value::Object(todas)) = campo(&v, "specs") else {
         return Err(error("", "specs"));
     };
@@ -274,17 +274,20 @@ fn es_https(url: &str) -> bool {
 /// The `specs.json` of a folder, or None if it is missing, unreadable or not right for [`check`].
 pub fn from_folder(folder: &std::path::Path) -> Option<String> {
     let texto = std::fs::read_to_string(folder.join("specs.json")).ok()?;
-    // Un archivo guardado en Windows puede traer la marca de orden de bytes.
-    let texto = texto
-        .strip_prefix('\u{feff}')
-        .map(str::to_string)
-        .unwrap_or(texto);
-    check(&texto).is_ok().then_some(texto)
+    check(&texto).is_ok().then(|| sin_bom(&texto).into())
+}
+
+/// Un archivo guardado en Windows puede traer la marca de orden de bytes.
+fn sin_bom(texto: &str) -> &str {
+    texto.strip_prefix('\u{feff}').unwrap_or(texto)
 }
 
 /// Every description with its id, in the order of the file.
 pub fn all(specs: &str) -> Vec<(Text, Value)> {
-    match json::parse(specs).as_ref().and_then(|v| campo(v, "specs")) {
+    match json::parse(sin_bom(specs))
+        .as_ref()
+        .and_then(|v| campo(v, "specs"))
+    {
         Some(Value::Object(s)) => s.clone(),
         _ => Vec::new(),
     }
@@ -444,6 +447,8 @@ mod pruebas {
 
     #[test]
     fn una_descripcion_mal_hecha_dice_donde() {
+        // La marca de orden de bytes de un archivo guardado en Windows no es un problema.
+        assert_eq!(check(&format!("\u{feff}{SPECS}")), Ok(()));
         assert_eq!(check(SPECS), Ok(()));
         let problema = |specs: &str| match check(specs) {
             Err(Error::Page { message }) => message,

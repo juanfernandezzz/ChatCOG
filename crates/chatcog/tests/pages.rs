@@ -290,6 +290,65 @@ fn an_answer_is_read_as_markdown_too() {
 }
 
 #[test]
+fn the_markdown_keeps_what_an_odd_page_gives() {
+    let r = en_pagina(
+        "<main></main>",
+        PAGINA,
+        r##"
+        const md = (html) => { const d = document.createElement("div"); d.innerHTML = html; return __chatcogMarkdown(d); };
+        return [
+            "<p>a <math><msup></msup></math> b</p>",
+            "<p>son <math><mfrac><mn>1</mn><mn>2</mn></mfrac></math> o <math><mfrac><mrow><mi>a</mi><mo>+</mo><mn>1</mn></mrow><mi>b</mi></mfrac></math></p>",
+            '<a href="https://a.test/">ver [1</a> <a href="https://a.test/">[2]</a>',
+            '<div><code class="language-py">def f():\n    return 1</code></div>',
+            "<p>usa <code>a = 1<br>b = 2</code></p>",
+            '<pre><div class="cm-content"><code>x = 1</code></div></pre>',
+            "<p>Total<br>=</p>",
+        ].map(md);"##,
+    );
+    let Some(json::Value::List(r)) = json::parse(&r) else {
+        panic!("{r}");
+    };
+    let r: Vec<_> = r
+        .iter()
+        .map(|v| match v {
+            json::Value::Text(t) => t.to_string_lossy().into_owned(),
+            _ => "null".into(),
+        })
+        .collect();
+    assert_eq!(
+        r,
+        [
+            "a b",
+            "son 1/2 o (a+1)/b",
+            r"[ver \[1](https://a.test/) [[2]](https://a.test/)",
+            "```py\ndef f():\n    return 1\n```",
+            "usa\n\n```\na = 1\nb = 2\n```",
+            "```\nx = 1\n```",
+            "Total  \n\\=",
+        ]
+    );
+}
+
+#[test]
+fn an_answer_without_markdown_still_gives_its_text() {
+    // Un elemento que la conversión no puede leer; con el canvas, el Markdown a medias tampoco va.
+    let r = en_pagina(
+        r#"<div class="respuesta"><mark>hola</mark></div><button class="abrir">Ver</button><div id="lienzo">Informe</div>"#,
+        PAGINA,
+        r##"
+        const leerAtributo = Element.prototype.getAttribute;
+        Element.prototype.getAttribute = function (n) { if (this.tagName === "MARK") throw new Error("no"); return leerAtributo.call(this, n); };
+        const spec = { composer: { selector: "#no", kind: "textarea" }, assistantMessage: { selector: ".respuesta" }, completion: { kind: "quiescence", quiescenceMs: 1500 } };
+        const sola = await pedir("__chatcog", "leer", spec);
+        const canvas = { mensaje: "body", abrir: ".abrir", contenido: "#lienzo", cerrar: ".cerrar" };
+        const con = await pedir("__chatcog", "leer", { ...spec, canvas });
+        return [sola.text, sola.markdown, con.text, con.markdown];"##,
+    );
+    assert_eq!(r, r#"["hola",null,"hola\n\nInforme",null]"#);
+}
+
+#[test]
 fn the_markdown_joins_the_same_parts_as_the_text() {
     let r = en_pagina(
         r#"<div class="usuario">a</div>

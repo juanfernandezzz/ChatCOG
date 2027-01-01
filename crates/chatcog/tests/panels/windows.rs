@@ -1904,12 +1904,17 @@ async fn congelar(a: &mut Anotador, b: &Banco) -> Res {
         "leer la despierta, termina a tiempo y la página vuelve a dibujar",
         &format!("{ms} ms, {visto}, dibuja {dibuja}"),
     );
+    // Si el escritorio le da el teclado a esta ventana: el CI puede no dárselo.
+    p.focus()?;
+    sleep(Duration::from_millis(300)).await?;
+    let teclado_sin_congelar = p.run_script("document.hasFocus()").await?;
     // Cada una, desde una página congelada.
     let mut mal = Vec::new();
     for nombre in [
         "pegar",
         "al frente",
         "foco",
+        "vista previa",
         "recargar",
         "navegar",
         "apagar",
@@ -1927,7 +1932,13 @@ async fn congelar(a: &mut Anotador, b: &Banco) -> Res {
                 p.bring_to_front();
                 true
             }
-            "foco" => p.focus().is_ok(),
+            "foco" => {
+                // Mostrarla de nuevo no le quita el teclado que se le acaba de dar.
+                let dado = p.focus().is_ok();
+                sleep(Duration::from_millis(300)).await?;
+                dado && p.run_script("document.hasFocus()").await? == teclado_sin_congelar
+            }
+            "vista previa" => p.preview().await.is_ok_and(|png| !png.is_empty()),
             "recargar" => p.reload().await.is_ok(),
             "navegar" => p.navigate(&format!("{ORIGEN}turnos.html")).await.is_ok(),
             _ => {
@@ -1945,7 +1956,7 @@ async fn congelar(a: &mut Anotador, b: &Banco) -> Res {
     a.anotar(
         mal.is_empty() && apagado == Ok(false),
         "toda operación despierta a la página, y con el interruptor apagado no se congela",
-        &format!("mal {mal:?}, apagado {apagado:?}"),
+        &format!("mal {mal:?}, apagado {apagado:?}, teclado {teclado_sin_congelar}"),
     );
     b.web.close(id);
     Ok(())

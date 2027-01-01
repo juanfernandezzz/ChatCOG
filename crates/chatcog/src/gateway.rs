@@ -104,6 +104,15 @@ impl Participante {
         (self.vuelta_del_estado == self.vuelta && e.answers > p.respuestas).then_some(e)
     }
 
+    /// Se envió y el chat todavía tiene `respuestas`, las mismas de antes: la que viene aún no empezó.
+    fn espera_respuesta(&self, respuestas: i64) -> bool {
+        self.enviado
+            && self
+                .pegado
+                .as_ref()
+                .is_some_and(|p| respuestas <= p.respuestas)
+    }
+
     fn respondio(&self) -> bool {
         self.con_respuesta().is_some_and(|e| e.finished.is_some())
     }
@@ -377,7 +386,8 @@ impl Gateway {
     }
 
     /// Whether the page shows its composer, giving it up to `wait` to appear. A page that does not answer in that time
-    /// is an error, because it does not say whether there is a session.
+    /// is an error, because it does not say whether there is a session: even one that shows it needs a moment to answer, so
+    /// a `wait` near zero is usually an error.
     pub async fn signed_in(&self, id: &str, wait: Duration) -> Result<bool, Error> {
         let (panel, spec) = self.abierto(id)?;
         aparece(wait, async || {
@@ -545,7 +555,7 @@ impl Gateway {
 
     /// Freezes the page of an id, for when the app already has its text and its files: it stays in memory and does not
     /// reload when it comes back, but it runs nothing and does not repaint, so it costs no processor. Answers whether it is
-    /// frozen: it is not if the page is writing, if its files are being saved or if [`Gateway::set_freezing`] is off. In a
+    /// frozen: it is not if the page is writing or has yet to answer what was sent, if its files are being saved or if [`Gateway::set_freezing`] is off. In a
     /// page that only tells the end of an answer by being still, that takes its quiet time after the last change.
     ///
     /// Whatever the engine does in the page unfreezes it first, without the app asking: paste, read, send, bring it to the
@@ -561,7 +571,11 @@ impl Gateway {
         }
         let (estado, _) = panel.estado(&spec, 0).await?;
         // Mientras contestaba, la app pudo apagarlo o pedir los archivos.
-        if estado.generating == Some(true) || self.0.sin_congelar.get() || panel.capturando() {
+        if estado.generating == Some(true)
+            || self.con(id, |p| p.espera_respuesta(estado.answers))
+            || self.0.sin_congelar.get()
+            || panel.capturando()
+        {
             return Ok(false);
         }
         panel.congelar().await
@@ -628,7 +642,8 @@ impl Gateway {
     }
 
     /// Reads the answers of these ids, all at once; what went wrong with one is in its reading. The mark of
-    /// [`Gateway::expect_mark`] is taken off the end of `text` and `markdown`; `html` stays as the page gave it.
+    /// [`Gateway::expect_mark`] is taken off the end of `text` and `markdown`; `html` stays as the page gave it. When a canvas
+    /// or a report goes after the message, the mark of the message is not at the end, and it stays.
     pub async fn read(&self, ids: &[String]) -> Vec<(String, Reading)> {
         todos(ids.iter().map(|id| async move {
             let lectura = match self.abierto(id) {
@@ -834,8 +849,12 @@ mod tests {
         // Contestó que no lo muestra, y sigue sin mostrarlo.
         assert_eq!(correr(aparece(espera, async || Ok(false))), Ok(false));
         assert_eq!(correr(aparece(espera, async || Ok(true))), Ok(true));
-        // Sin espera se mira una vez, como siempre, si la página contesta enseguida.
-        assert_eq!(correr(aparece(Duration::ZERO, async || Ok(true))), Ok(true));
+        // Sin espera, una página de verdad no alcanza a contestar.
+        let r = correr(aparece(Duration::ZERO, async || {
+            sleep(Duration::from_millis(50)).await?;
+            Ok(true)
+        }));
+        assert!(matches!(r, Err(Error::OperationTimeout { .. })), "{r:?}");
     }
 
     #[test]
@@ -867,6 +886,22 @@ mod tests {
         });
         assert!(!g.is_sent("x"));
         assert!(g.panel("x").is_none());
+    }
+
+    #[test]
+    fn a_page_that_has_yet_to_answer_is_not_frozen() {
+        let mut p = Participante::default();
+        assert!(!p.espera_respuesta(0), "sin nada pegado");
+        p.pegar(Pegado {
+            texto: "b".into(),
+            mensajes: 2,
+            respuestas: 1,
+            saltos_cambiados: false,
+        });
+        assert!(!p.espera_respuesta(1), "pegado y sin enviar");
+        p.enviado = true;
+        assert!(p.espera_respuesta(1));
+        assert!(!p.espera_respuesta(2), "ya contesta");
     }
 
     #[test]

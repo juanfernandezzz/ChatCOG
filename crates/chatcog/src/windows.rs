@@ -38,9 +38,10 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, COREWEBVIEW2_DOWNLOAD_STATE,
     COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
     COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW, COREWEBVIEW2_KEY_EVENT_KIND,
-    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_PERMISSION_KIND,
-    COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
-    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
+    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
+    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PROCESS_FAILED_KIND,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED, COREWEBVIEW2_WEB_ERROR_STATUS,
     ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_13, ICoreWebView2Frame2,
     ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2PermissionRequestedEventArgs3,
@@ -163,12 +164,14 @@ pub(crate) fn al_fallar(
         // Una página que tarda (UNRESPONSIVE) no se recarga sola; perdería el borrador.
         if tipo == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
             caidas.renderer.set(caidas.renderer.get() + 1);
+            caidas.congelada.set(false);
             if let Some(v) = vista {
                 // SAFETY: la vista que manda el evento es válida mientras dura el evento.
                 unsafe { v.Reload()? };
             }
         } else if tipo == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
             caidas.navegador.set(true);
+            caidas.congelada.set(false);
         }
         Ok(())
     }));
@@ -888,15 +891,21 @@ pub(crate) fn devtools(
 
 /// Vuelve a poner en marcha una página congelada. Chromium la oculta al congelarla y no la vuelve a mostrar al activarla:
 /// así sus relojes andan, pero no dibuja. Ocultar y mostrar el panel la deja como estaba; uno que la app ocultó sigue así.
+/// Al ocultarlo pierde el teclado, y si lo tenía se le devuelve.
 pub(crate) fn descongelar(webview: &WebView) -> Result<(), Error> {
     let control = webview.controller();
     let listo = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, _| {
-        let mut visible = BOOL::default();
+        let (mut visible, mut ventana) = (BOOL::default(), HWND::default());
         // SAFETY: el controlador es un objeto COM propio; si el panel ya se cerró, contesta un error.
         unsafe {
             if control.IsVisible(&mut visible).is_ok() && visible.as_bool() {
+                let teclado =
+                    control.ParentWindow(&mut ventana).is_ok() && con_teclado(ventana.0 as isize);
                 let _ = control.SetIsVisible(false);
                 let _ = control.SetIsVisible(true);
+                if teclado {
+                    let _ = control.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                }
             }
         }
         Ok(())
