@@ -30,7 +30,12 @@ ChatCOG (Coordinated Output Gateway) es un motor en Rust que maneja las páginas
 - Lo público va en inglés, con una línea `///` que diga qué hace. Los comentarios y los nombres privados van en español.
 - `crates/chatcog-verified` se demuestra con Verus y compila con cargo normal. No lleva assume, admit ni external_body. Su versión de vstd es la de la release de Verus del CI, y una app que también use vstd tiene que fijar la misma: se sube en los dos lados a la vez.
 - Una dependencia nueva es una decisión y se informa.
-- El ejemplo del README se compila en el CI como doctest.
+- Los ejemplos del README se compilan en el CI como doctests. Una función pública nueva lleva ahí qué hace el motor, qué pone la app y un ejemplo.
+- `Error`, `PasteError` y `PageState` son públicos y las apps los comparan o los arman enteros: una causa nueva es un código en `Error::Page`, en minúsculas y con guiones, y va en la tabla de códigos del README.
+- `Reading::text` no cambia ni un byte: las apps lo guardan y lo comparan. Lo que le falte va en `markdown`, que sale de la misma copia (`page/markdown.js`).
+- Un campo nuevo de `specs.json` que use el motor se agrega también a `CAMPOS`, en `specs.rs`, con su forma. No se inventa un selector: se mide en la página real.
+- En una página congelada no andan los relojes, y un pedido que espera uno se cuelga. Toda función de `Panel` que toque la página llama antes a `descongelar`; solo el sondeo no. Lo vigila la guarda.
+- La señal del fin de una respuesta puede fallar, con o sin la marca: decide la persona, y nada en el motor impide leer.
 
 ## Comprobaciones
 
