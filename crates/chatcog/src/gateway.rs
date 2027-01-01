@@ -255,11 +255,25 @@ impl Gateway {
     /// Starts with the descriptions of a `specs.json` text, read once.
     pub fn new(specs: &str) -> Gateway {
         let g = Gateway(Rc::default());
+        g.describir(specs);
+        g
+    }
+
+    fn describir(&self, specs: &str) {
         for (id, spec) in specs::all(specs) {
             let id = id.to_string_lossy();
-            g.con(&id, |p| p.spec = Rc::new(Spec::from(spec)));
+            self.con(&id, |p| p.spec = Rc::new(Spec::from(spec)));
         }
-        g
+    }
+
+    /// Changes the descriptions to those of another `specs.json` text, after [`specs::check`]; if it is not right, it
+    /// changes nothing and gives that error. The open pages use theirs from their next operation on: one in progress ends
+    /// with the description it started with, and what was pasted or sent stays. An id that is not in the text keeps its own.
+    /// The app gets the text and makes sure of where it comes from: the engine downloads nothing.
+    pub fn update_specs(&self, specs: &str) -> Result<(), Error> {
+        specs::check(specs)?;
+        self.describir(specs);
+        Ok(())
     }
 
     /// Gives an id its page description, new or changed; two ids may use the same provider.
@@ -1006,5 +1020,29 @@ mod tests {
         assert_eq!(url("y"), "about:blank");
         g.set_spec("y", r#"{"newConversationUrl":"https://y.test/"}"#);
         assert_eq!(url("y"), "https://y.test/");
+    }
+
+    #[test]
+    fn new_descriptions_replace_the_old_ones_only_if_they_are_right() {
+        let g = Gateway::new(specs::SPECS);
+        g.set_spec("propia", r#"{"newConversationUrl":"https://propia.test/"}"#);
+        g.remember_pasted("grok", &"a".into());
+        g.con("grok", |p| p.enviado = true);
+        let url = |id: &str| g.con(id, |p| p.spec.url());
+        // Lo que tiene en la mano una operación que ya empezó.
+        let en_curso = g.con("grok", |p| p.spec.clone());
+        let nuevas = specs::SPECS.replace("https://grok.com/", "https://grok.test/");
+        // Una sola mal hecha, aunque las demás estén bien, y no cambia ninguna.
+        let mala = nuevas.replace("https://claude.ai/new", "http://claude.ai/new");
+        let error = Error::Page {
+            message: "specs-invalid:claude:newConversationUrl".into(),
+        };
+        assert_eq!(g.update_specs(&mala), Err(error));
+        assert_eq!(url("grok"), "https://grok.com/");
+        assert_eq!(g.update_specs(&nuevas), Ok(()));
+        assert_eq!(url("grok"), "https://grok.test/");
+        assert_eq!(url("propia"), "https://propia.test/");
+        assert_eq!(en_curso.url(), "https://grok.com/");
+        assert!(g.is_sent("grok") && g.con("grok", |p| p.pegado.is_some()));
     }
 }

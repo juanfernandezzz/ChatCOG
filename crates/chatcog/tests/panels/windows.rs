@@ -409,6 +409,8 @@ async fn grupos(a: &mut Anotador, ventana: Rc<Ventana>, datos: &Path) -> Res {
     a.grupo("techo externo", r);
     let r = surrogate_suelto(a, &b, &p).await;
     a.grupo("surrogate suelto", r);
+    let r = descripciones_en_vivo(a, &b).await;
+    a.grupo("descripciones en vivo", r);
     let r = sin_compositor(a, &b).await;
     a.grupo("sin compositor", r);
     let r = marca_del_final(a, &b).await;
@@ -1827,6 +1829,55 @@ async fn sin_compositor(a: &mut Anotador, b: &Banco) -> Res {
             && pegado == Err(PasteError::NoComposer),
         "un compositor que falta dice por qué",
         &format!("{causas:?}, {pegado:?}"),
+    );
+    b.web.close(id);
+    Ok(())
+}
+
+/// Las descripciones cambian con la página abierta: la operación en curso termina con la suya, y la siguiente usa la nueva.
+async fn descripciones_en_vivo(a: &mut Anotador, b: &Banco) -> Res {
+    let id = "prueba-v";
+    let con = |selector: &str| -> Res<String> {
+        let mut s = con_campo(
+            SPEC_ENVIO,
+            &["newConversationUrl"],
+            Value::Text(format!("{ORIGEN}turnos.html").as_str().into()),
+        )?;
+        s = con_campo(
+            &s,
+            &["assistantMessage", "selector"],
+            Value::Text(selector.into()),
+        )?;
+        Ok(format!(r#"{{"specs":{{"{id}":{s}}}}}"#))
+    };
+    let p = b.abrir(id, "turnos.html", SPEC_ENVIO).await?;
+    p.run_script("responder('vieja'); agregar('otra', 'nueva')")
+        .await?;
+    b.pegar(id, &"a".into(), ESPERA_PEGAR)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let ids = [id.to_string()];
+    let mut en_curso = std::pin::pin!(b.web.read(&ids));
+    // Un paso: la lectura ya tomó su descripción y está pidiendo.
+    std::future::poll_fn(|cx| {
+        let _ = en_curso.as_mut().poll(cx);
+        std::task::Poll::Ready(())
+    })
+    .await;
+    let mala = b.web.update_specs(&con(" ")?);
+    let buena = b.web.update_specs(&con(".otra")?);
+    let primera = txt(Some(&en_curso.await.remove(0).1.text));
+    let segunda = txt(Some(&b.leer(id).await.text));
+    let lista = b.web.prepare_send(&ids, Chat::Ongoing).await;
+    let entra = lista.destinations().len();
+    drop(lista);
+    a.anotar(
+        mala.is_err()
+            && buena == Ok(())
+            && (primera.as_str(), segunda.as_str()) == ("vieja", "nueva")
+            && entra == 1,
+        "las descripciones cambian con la página abierta",
+        &format!("{mala:?}, {buena:?}, {primera}, {segunda}, listos para enviar {entra}"),
     );
     b.web.close(id);
     Ok(())
