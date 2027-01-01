@@ -1,4 +1,8 @@
 "use strict";
+// Todo va en una función: ningún nombre de aquí choca con uno de la página.
+(() => {
+if (window.__chatcog)
+    return;
 const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
 // El motor ya dejó de esperar este pedido: nada de lo que falta se hace. `vence`, en milisegundos de Date.now, puede faltar.
 function siSigue(vence) {
@@ -527,10 +531,6 @@ function inputArchivo(spec) {
     input.setAttribute("data-chatcog-file", "1");
     return { encontrado: true, cantidad: todos.length, selector: '[data-chatcog-file="1"]', accept: input.accept, multiple: input.multiple, ...describir(input) };
 }
-(() => {
-    const w = window;
-    if (w.__chatcog)
-        return;
     const pedidos = new Map();
     const correr = (p) => {
         switch (p.op) {
@@ -552,8 +552,10 @@ function inputArchivo(spec) {
                 return Promise.reject(new Error(`unknown-operation:${String(p.op)}`));
         }
     };
-    w.__chatcog = {
+    window.__chatcog = {
         version: 1,
+        // Lo que usan enviar.js, leer-todos.js y binarios.js.
+        funciones: { buscar, buscarTodos, dormir, leerCompositor, cuentas, leer, leerMensajeUsuario, textoDelAsistente, codigoSvg },
         pedir(json) {
             let p;
             try {

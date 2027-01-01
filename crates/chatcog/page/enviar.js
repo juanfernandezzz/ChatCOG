@@ -23,9 +23,9 @@
             if (vence && Date.now() >= vence)
                 throw new Error("expired");
         };
-        if (typeof leerCompositor !== "function" || typeof cuentas !== "function" || typeof buscar !== "function"
-            || typeof buscarTodos !== "function" || typeof dormir !== "function")
+        if (!w.__chatcog?.funciones)
             throw new Error("send-without-page-script");
+        const { buscar, buscarTodos, dormir, leerCompositor, cuentas } = w.__chatcog.funciones;
         const actual = leerCompositor(spec);
         if (actual === null || normal(actual) === "")
             return { estado: "compositor-vacio" };

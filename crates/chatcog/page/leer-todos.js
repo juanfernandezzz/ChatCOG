@@ -7,9 +7,9 @@
     if (w.__chatcogAll?.huella === "chatcog-todos")
         return;
     async function leerTodos(spec, vence) {
-        if (typeof leer !== "function" || typeof buscarTodos !== "function" || typeof textoDelAsistente !== "function"
-            || typeof leerMensajeUsuario !== "function")
+        if (!w.__chatcog?.funciones)
             throw new Error("read-without-page-script");
+        const { leer, buscarTodos, textoDelAsistente, leerMensajeUsuario } = w.__chatcog.funciones;
         const base = await leer(spec, vence);
         const usuarios = buscarTodos(spec.userMessage?.selector);
         const ultimo = usuarios[usuarios.length - 1] ?? null;

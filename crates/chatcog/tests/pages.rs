@@ -434,3 +434,25 @@ fn a_chat_inside_one_container_still_gives_the_question_of_the_answer() {
     let r = en_pagina(html, &["pagina", "leer-todos"], caso);
     assert_eq!(r, r#"["P2","P2","answer-not-found","P3"]"#);
 }
+
+#[test]
+fn the_names_of_the_engine_and_of_the_page_do_not_clash() {
+    let html = r##"<script>let normal = 1; const buscar = 2; function leer() { return "de la pagina"; } var cuentas = 3;</script>
+<main><div data-message-role="user">hola</div><div data-message-role="assistant">uno</div><div data-message-role="assistant">dos<i data-svg="<svg/>"></i></div></main>
+<textarea id="c"></textarea><button id="b" onclick="c.value = ''"></button>"##;
+    let r = en_pagina(
+        html,
+        &["pagina", "enviar", "leer-todos", "binarios"],
+        r##"
+        const spec = { ...SPECS.muse, composer: { selector: "#c", kind: "textarea" }, submit: { kind: "click", selector: "#b" }, antesDeEnviar: null, bloquesSvg: { selector: "[data-svg]", atributo: "data-svg" } };
+        const r = [errores, typeof window.__chatcog, window.leer(), window.cuentas];
+        r.push((await pedir("__chatcogAll", "leer", spec)).text);
+        r.push((await pedir("__chatcogFiles", "listar", spec)).map((a) => a.nombre));
+        r.push((await escribir(spec, "sigue")).ok, (await enviar(spec, "sigue", { previos: 3 })).estado);
+        return r;"##,
+    );
+    assert_eq!(
+        r,
+        r#"[[],"object","de la pagina",3,"uno\n\ndos<svg/>",["image-1.svg"],true,"enviado-pulsado"]"#
+    );
+}

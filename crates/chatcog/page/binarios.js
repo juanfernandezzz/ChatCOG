@@ -81,7 +81,7 @@
         }
         // Sin el turno, los mismos nodos que lee el texto: el turno puede traer un SVG de la persona. Van al final: si se
         // pasa del tope de archivos queda afuera un SVG, que ya está en el texto, y no una descarga.
-        turnos({ ...spec, binarios: null }).flatMap((r) => todos(spec.bloquesSvg?.selector, r)).map((n) => codigoSvg(spec, n)).filter(Boolean)
+        turnos({ ...spec, binarios: null }).flatMap((r) => todos(spec.bloquesSvg?.selector, r)).map((n) => w.__chatcog.funciones.codigoSvg(spec, n)).filter(Boolean)
             .forEach((codigo, i) => candidatos.push({ origen: "imagen", codigo, nombre: `image-${i + 1}.svg` }));
         return candidatos.map((c) => ({ origen: c.origen, nombre: c.nombre }));
     }
