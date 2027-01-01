@@ -109,6 +109,7 @@ Each provider has its own terms for its web page; read them before you build on 
 ```text
 cargo test -p chatcog-verified
 cargo test -p chatcog --lib --test tasks
+cargo test -p chatcog --test pages   # on Linux, the page scripts in a headless Chrome
 cargo test -p chatcog        # on Windows it opens windows with test pages, never a provider
 ```
 

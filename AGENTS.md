@@ -38,6 +38,7 @@ ChatCOG (Coordinated Output Gateway) es un motor en Rust que maneja las páginas
 - Un cambio de comportamiento muestra su prueba en rojo antes y en verde después. Relanzar una prueba hasta que pase no es un arreglo.
 - En la máquina de Juan: solo `cargo check`, `cargo test -p chatcog-verified` y `cargo test -p chatcog --lib --test tasks`, una compilación a la vez, con `CARGO_TARGET_DIR=C:\cc-target\cog`. Lo que abre ventanas, clippy y Verus se confirman en el CI.
 - En la nube: fmt, clippy y las pruebas que compilan en Linux, antes de subir. Un panel abierto solo existe en Windows: lo confirma el CI.
+- Los scripts de página se prueban en Linux, en un Chrome sin ventana y con páginas inventadas: `cargo test -p chatcog --test pages`. Usa `google-chrome`, o el navegador que diga `CHROME`. Un cambio en `crates/chatcog/page` lleva ahí su prueba.
 - Después de cada push esperas la corrida y no sigues hasta que termine. En la máquina de Juan lo hace el hook `scripts/hooks/tras-push.ps1`; en la nube los hooks no corren y la esperas tú. Si falla, lees el resumen, nunca el log completo. Si el mismo error vuelve tres veces, paras y reportas.
 
 ## Git y versiones

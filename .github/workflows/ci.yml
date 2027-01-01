@@ -60,6 +60,7 @@ jobs:
           cargo verus verify -p chatcog-verified
 
   # The engine alone, with plain cargo: its tests, its build for Android and what it may not bring in.
+  # tests/pages.rs runs the page scripts in the Chrome that the runner brings.
   linux:
     needs: verus
     runs-on: ubuntu-latest

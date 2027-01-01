@@ -1,0 +1,220 @@
+//! Runs the page scripts in a headless Chrome, on made-up pages served from this computer:
+//! `cargo test -p chatcog --test pages`. Only on Linux. `CHROME` names another browser.
+#![cfg(target_os = "linux")]
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+/// Ningún caso se cuelga: pasado esto, falla.
+const TECHO: Duration = Duration::from_secs(60);
+
+/// Lo que cada caso tiene a mano. Los scripts entran como los mete WebView2, como scripts sueltos de la página, y se les
+/// habla solo con pedir y consultar. Un módulo, para no chocar con los nombres de la página.
+const AYUDAS: &str = r#"
+const pausa = (ms) => new Promise((r) => setTimeout(r, ms));
+const traer = async (ruta) => (await fetch(ruta)).text();
+const SPECS = JSON.parse(await traer("/specs.json")).specs;
+const errores = [];
+addEventListener("error", (e) => errores.push(e.message));
+const cargar = async (nombre) => document.head.append(Object.assign(document.createElement("script"), { textContent: await traer(`/page/${nombre}.js`) }));
+let numero = 0;
+const pedir = async (objeto, op, spec, datos = {}) => {
+    const id = `p${++numero}`;
+    const r = window[objeto].pedir(JSON.stringify({ id, op, spec, ...datos }));
+    for (let e; r === "ok"; await pausa(20))
+        if ((e = JSON.parse(window[objeto].consultar(id))).estado !== "pendiente")
+            return e.resultado ?? { error: e.error };
+    return { error: r };
+};
+const leer = (spec) => pedir("__chatcog", "leer", spec);
+const escribir = (spec, texto, datos) => pedir("__chatcog", "escribir", spec, { texto, ...datos });
+const enviar = (spec, texto, datos) => pedir("__chatcogSend", "enviar", spec, { texto, previos: 0, ...datos });
+"#;
+
+struct Chrome(Child, PathBuf);
+
+impl Drop for Chrome {
+    fn drop(&mut self) {
+        // El grupo entero: google-chrome es un script, y el navegador es hijo suyo.
+        let grupo = format!("-{}", self.0.id());
+        let _ = Command::new("kill").args(["-9", "--", &grupo]).status();
+        let _ = self.0.wait();
+        let _ = std::fs::remove_dir_all(&self.1);
+    }
+}
+
+fn abrir(url: &str) -> Chrome {
+    static PERFIL: AtomicU32 = AtomicU32::new(0);
+    let perfil = std::env::temp_dir().join(format!(
+        "chatcog-pages-{}-{}",
+        std::process::id(),
+        PERFIL.fetch_add(1, Ordering::Relaxed)
+    ));
+    let navegador = std::env::var("CHROME").unwrap_or_else(|_| "google-chrome".into());
+    let hijo = Command::new(&navegador)
+        // Sin el encierro de Chrome, que no arranca como root: las páginas son solo las de este archivo.
+        .args(["--headless", "--no-sandbox", "--no-first-run"])
+        .args(["--disable-gpu", "--disable-background-networking"])
+        .arg(format!("--user-data-dir={}", perfil.display()))
+        .arg(url)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap_or_else(|e| panic!("{navegador} did not start ({e}); set CHROME"));
+    Chrome(hijo, perfil)
+}
+
+/// Contesta un pedido del navegador; devuelve lo que la página publicó como resultado.
+fn atender(mut c: TcpStream, pagina: &str) -> Option<String> {
+    c.set_nonblocking(false).ok()?;
+    c.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    let mut r = BufReader::new(c.try_clone().ok()?);
+    let (mut pedido, mut largo) = (String::new(), 0);
+    r.read_line(&mut pedido).ok()?;
+    loop {
+        let mut linea = String::new();
+        r.read_line(&mut linea).ok()?;
+        if linea.trim().is_empty() {
+            break;
+        }
+        if let Some(n) = linea.to_ascii_lowercase().strip_prefix("content-length:") {
+            largo = n.trim().parse().ok()?;
+        }
+    }
+    let mut cuerpo = vec![0; largo];
+    r.read_exact(&mut cuerpo).ok()?;
+    let ruta = pedido.split([' ', '?']).nth(1)?.trim_start_matches('/');
+    let raiz = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let texto = match ruta {
+        "" => Some(pagina.to_string()),
+        _ if ruta == "specs.json" || ruta.starts_with("page/") => {
+            std::fs::read_to_string(raiz.join(ruta)).ok()
+        }
+        _ => std::fs::read_to_string(raiz.join("tests/pages").join(ruta)).ok(),
+    };
+    let (estado, texto) = texto.map_or(("404 Not Found", String::new()), |t| ("200 OK", t));
+    let tipo = if ruta.ends_with(".js") {
+        "text/javascript"
+    } else {
+        "text/html"
+    };
+    let _ = write!(
+        c,
+        "HTTP/1.1 {estado}\r\nContent-Type: {tipo}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{texto}",
+        texto.len()
+    );
+    pedido
+        .starts_with("POST ")
+        .then(|| String::from_utf8_lossy(&cuerpo).into_owned())
+}
+
+/// Abre `html` en un navegador nuevo, con los scripts cargados, y devuelve como JSON lo que devuelve `caso`.
+fn en_pagina(html: &str, scripts: &[&str], caso: &str) -> String {
+    let cargas: String = scripts
+        .iter()
+        .map(|s| format!("await cargar(\"{s}\");"))
+        .collect();
+    let pagina = format!(
+        "{html}\n<script type=\"module\">{AYUDAS}\nlet r; try {{ {cargas} r = await (async () => {{ {caso} }})(); }} catch (e) {{ r = {{ excepcion: String(e), errores }}; }}\nawait fetch(\"/resultado\", {{ method: \"POST\", body: JSON.stringify(r) ?? \"null\" }});</script>"
+    );
+    let servidor = TcpListener::bind("127.0.0.1:0").expect("a local port");
+    servidor.set_nonblocking(true).expect("nonblocking");
+    let _chrome = abrir(&format!(
+        "http://{}/",
+        servidor.local_addr().expect("the port")
+    ));
+    let limite = Instant::now() + TECHO;
+    while Instant::now() < limite {
+        match servidor.accept() {
+            Ok((c, _)) => {
+                if let Some(r) = atender(c, &pagina) {
+                    return r;
+                }
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    panic!("the page gave no result in {TECHO:?}");
+}
+
+/// Una página de prueba de tests/pages.
+fn pagina(nombre: &str) -> String {
+    let ruta = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/pages")
+        .join(nombre);
+    std::fs::read_to_string(ruta).expect(nombre)
+}
+
+const PAGINA: &[&str] = &["pagina"];
+const CON_ENVIO: &[&str] = &["pagina", "enviar"];
+
+#[test]
+fn every_selector_of_the_descriptions_is_valid() {
+    let r = en_pagina(
+        "<main></main>",
+        PAGINA,
+        r#"
+        const campos = ["selector", "turno", "boton", "abrirAntes", "imagenes", "exclude", "iframe", "contenido", "cerrar", "abrir", "mensaje", "tarjeta", "titulo", "cerrarDespues", "pasos", "fallaDeCarga", "enlaces"];
+        const malos = [];
+        let vistos = 0;
+        const mirar = (id, clave, valor) => {
+            if (Array.isArray(valor))
+                valor.forEach((v) => mirar(id, clave, v));
+            else if (valor && typeof valor === "object")
+                Object.entries(valor).forEach(([k, v]) => mirar(id, k, v));
+            else if (typeof valor === "string" && campos.includes(clave)) {
+                vistos++;
+                try { document.querySelector(valor); } catch { malos.push([id, clave, valor]); }
+            }
+        };
+        mirar("", "", SPECS);
+        for (const [id, s] of Object.entries(SPECS)) mirar(id, "", s);
+        return [vistos > 60, malos];"#,
+    );
+    assert_eq!(r, "[true,[]]");
+}
+
+#[test]
+fn a_quiet_answer_finishes_only_after_its_quiet_time() {
+    let r = en_pagina(
+        r#"<div data-testid="assistant-message"><div data-response-markdown>Listo</div></div>"#,
+        PAGINA,
+        r#"
+        const spec = { ...SPECS.grok, completion: { ...SPECS.grok.completion, quiescenceMs: 400 } };
+        const estado = () => pedir("__chatcog", "estado", spec);
+        const antes = (await estado()).fin;
+        await pausa(600);
+        return [antes, (await estado()).fin];"#,
+    );
+    assert_eq!(r, r#"[null,"deducido"]"#);
+}
+
+#[test]
+fn a_message_leaves_only_with_its_text_and_an_enabled_button() {
+    let r = en_pagina(
+        &pagina("turnos.html"),
+        CON_ENVIO,
+        r##"
+        const spec = { composer: { selector: "#compositor", kind: "textarea" }, escritura: "insertText", submit: { kind: "click", selector: "#enviar" }, assistantMessage: { selector: ".respuesta" }, userMessage: { selector: ".usuario" }, completion: { kind: "quiescence", quiescenceMs: 1500 }, timeouts: { submitReadyMs: 200 } };
+        const boton = document.getElementById("enviar");
+        const r = [(await enviar(spec, "hola")).estado];
+        r.push((await escribir(spec, "hola")).ok, (await enviar(spec, "otro")).estado);
+        boton.disabled = true;
+        r.push((await enviar(spec, "hola")).estado);
+        boton.disabled = false;
+        r.push((await enviar({ ...spec, submit: { kind: "click", selector: "#no-esta" } }, "hola")).estado, mensajes());
+        r.push(await enviar(spec, "hola"), mensajes());
+        return r;"##,
+    );
+    assert_eq!(
+        r,
+        r#"["compositor-vacio",true,"compositor-distinto","boton-desactivado","sin-boton","",{"estado":"enviado-pulsado","comprobado":true},"hola"]"#
+    );
+}
