@@ -196,6 +196,27 @@ fn a_quiet_answer_finishes_only_after_its_quiet_time() {
 }
 
 #[test]
+fn the_state_brings_the_end_of_the_last_answer_when_asked() {
+    // La marca está también en la pregunta y en la respuesta de antes; el final que llega es el de la última.
+    let r = en_pagina(
+        r#"<div data-testid="user-message">Termina con [[FIN]]</div>
+<div data-testid="assistant-message"><div data-response-markdown><p>Antes</p><p>[[FIN]]</p></div></div>
+<div data-testid="user-message">Otra. Termina con [[FIN]]</div>
+<div data-testid="assistant-message"><div data-response-markdown id="ultima"><p>Una respuesta larga</p></div></div>"#,
+        PAGINA,
+        r#"
+        const estado = async (cola) => (await pedir("__chatcog", "estado", SPECS.grok, { cola })).cola;
+        const r = [await estado(0), await estado(5)];
+        document.getElementById("ultima").insertAdjacentHTML("beforeend", "<p><strong>[[FIN]]</strong></p>\n ");
+        return [...r, await estado(8), await estado(500)];"#,
+    );
+    assert_eq!(
+        r,
+        r#"["","larga","\n[[FIN]]","Una respuesta larga\n[[FIN]]"]"#
+    );
+}
+
+#[test]
 fn a_message_leaves_only_with_its_text_and_an_enabled_button() {
     let r = en_pagina(
         &pagina("turnos.html"),

@@ -418,9 +418,11 @@ async function leer(spec, vence) {
     };
 }
 const seguimiento = { largo: -1, desde: 0 };
-function estadoDeGeneracion(spec) {
+// `cola`: cuántos de los últimos caracteres de la respuesta quiere el motor, que busca ahí la marca del final.
+function estadoDeGeneracion(spec, cola) {
     const nodo = ultimoNodoAsistente(spec);
-    const largo = textoDelAsistente(spec, nodo).length;
+    const texto = textoDelAsistente(spec, nodo);
+    const largo = texto.length;
     const actividad = largo + (nodo?.textContent?.length ?? 0);
     const ahora = Date.now();
     if (actividad !== seguimiento.largo) {
@@ -435,7 +437,7 @@ function estadoDeGeneracion(spec) {
             : quietoMs >= spec.completion.quiescenceMs ? "deducido"
                 : null;
     desbloquearScroll(spec);
-    return { generando, largo, quietoMs, fin, zoom: outerWidth > 0 && innerWidth > 0 ? Math.round((outerWidth / innerWidth) * 100) : null, ...cuentas(spec) };
+    return { generando, largo, quietoMs, fin, cola: cola ? texto.trimEnd().slice(-cola) : "", zoom: outerWidth > 0 && innerWidth > 0 ? Math.round((outerWidth / innerWidth) * 100) : null, ...cuentas(spec) };
 }
 function compositorConTexto(spec) {
     const el = buscar(spec.composer.selector);
@@ -548,7 +550,7 @@ function inputArchivo(spec) {
             case "chatVacio":
                 return Promise.resolve(chatVacio(p.spec));
             case "estado":
-                return Promise.resolve(estadoDeGeneracion(p.spec));
+                return Promise.resolve(estadoDeGeneracion(p.spec, p.cola));
             case "diagnostico":
                 return Promise.resolve(diagnostico(p.spec));
             case "inputArchivo":

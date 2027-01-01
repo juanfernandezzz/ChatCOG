@@ -87,7 +87,8 @@ pub(crate) const OPERACIONES: [&str; 7] = [
 /// El lector del informe en un iframe, aparte de pagina.js.
 const LECTOR_INFORME: &str = "(sel) => { const docs = [document]; for (const f of document.querySelectorAll('iframe')) { try { if (f.contentDocument) docs.push(f.contentDocument); } catch (e) {} } for (const d of docs) { const el = Array.from(d.querySelectorAll(sel)).pop(); if (!el) continue; const c = el.cloneNode(true); c.querySelectorAll('style, script').forEach((n) => n.remove()); const t = c.textContent || ''; if (t.trim().length > 0) return { texto: t, html: el.outerHTML }; } return null; }";
 
-/// How an answer is known to be finished.
+/// How the page seems to have finished an answer. It can be wrong: a page may stop showing that it writes, or stay still,
+/// in the middle of an answer. The person decides when it is the end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Finish {
     /// The page showed that it was writing and then that it stopped.
@@ -101,7 +102,7 @@ pub enum Finish {
 pub struct PageState {
     /// Whether it is writing an answer; None if it cannot tell.
     pub generating: Option<bool>,
-    /// How the last answer finished; None while it has not.
+    /// How the last answer seems to have finished; None while it does not. See [`Finish`]: it is a sign, not a fact.
     pub finished: Option<Finish>,
     /// The page's zoom, in percent; None if it does not say.
     pub zoom: Option<i64>,
@@ -928,7 +929,7 @@ impl Panel {
         &self,
         op: &str,
         spec: &Spec,
-        texto: Option<&Text>,
+        datos: &[(&str, Value)],
         espera: Duration,
     ) -> Result<Value, Error> {
         if !OPERACIONES.contains(&op) {
@@ -936,11 +937,7 @@ impl Panel {
                 operation: op.into(),
             });
         }
-        let datos: Vec<_> = texto
-            .map(|t| ("texto", Value::Text(t.clone())))
-            .into_iter()
-            .collect();
-        self.pedir_al_script(None, op, spec, &datos, espera, &Cell::new(false))
+        self.pedir_al_script(None, op, spec, datos, espera, &Cell::new(false))
             .await
     }
 
@@ -1483,7 +1480,12 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
         espera: Duration,
     ) -> Result<Escrito, PasteError> {
         let r = self
-            .correr("escribir", spec, Some(texto), espera)
+            .correr(
+                "escribir",
+                spec,
+                &[("texto", Value::Text(texto.clone()))],
+                espera,
+            )
             .await
             .map_err(PasteError::Failed)?;
         let entero = |k| entero_de(campo(&r, k)).unwrap_or(0);
@@ -1532,7 +1534,7 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
     /// El texto del compositor, sin pérdida; None si no está.
     pub(crate) async fn leer_compositor(&self, spec: &Spec) -> Result<Option<Text>, Error> {
         Ok(
-            match self.correr("leerCompositor", spec, None, ESPERA).await? {
+            match self.correr("leerCompositor", spec, &[], ESPERA).await? {
                 Value::Text(t) => Some(t),
                 _ => None,
             },
@@ -1542,18 +1544,29 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
     /// Si el chat no tiene mensajes; None si la página no lo puede decir.
     pub(crate) async fn chat_vacio(&self, spec: &Spec) -> Result<Option<bool>, Error> {
         Ok(
-            match self.correr("chatVacio", spec, None, ESPERA_CORTA).await? {
+            match self.correr("chatVacio", spec, &[], ESPERA_CORTA).await? {
                 Value::Bool(b) => Some(b),
                 _ => None,
             },
         )
     }
 
-    /// Generando, fin y zoom, como los da la página.
-    pub(crate) async fn estado(&self, spec: &Spec) -> Result<PageState, Error> {
-        let e = self.correr("estado", spec, None, ESPERA_CORTA).await?;
+    /// Generando, fin y zoom, como los da la página, y los últimos `cola` caracteres de la última respuesta.
+    pub(crate) async fn estado(
+        &self,
+        spec: &Spec,
+        cola: usize,
+    ) -> Result<(PageState, Text), Error> {
+        let cola = Value::Integer(cola as i64);
+        let e = self
+            .correr("estado", spec, &[("cola", cola)], ESPERA_CORTA)
+            .await?;
+        let cola = match campo(&e, "cola") {
+            Some(Value::Text(t)) => t.clone(),
+            _ => Text::default(),
+        };
         let entero = |k| entero_de(campo(&e, k));
-        Ok(PageState {
+        let estado = PageState {
             generating: bool_de(campo(&e, "generando")),
             finished: match texto_de(campo(&e, "fin")).as_deref() {
                 Some("observado") => Some(Finish::Seen),
@@ -1563,19 +1576,20 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
             zoom: entero("zoom"),
             messages: entero("mensajes").unwrap_or(0),
             answers: entero("respuestas").unwrap_or(0),
-        })
+        };
+        Ok((estado, cola))
     }
 
     /// DIA-001: el diagnóstico de selectores, de solo lectura, tal como lo arma el script.
     pub(crate) async fn diagnostico(&self, spec: &Spec) -> Result<Value, Error> {
-        self.correr("diagnostico", spec, None, ESPERA_DIAGNOSTICO)
+        self.correr("diagnostico", spec, &[], ESPERA_DIAGNOSTICO)
             .await
     }
 
     /// La operación leer de pagina.js o, con assistantMessage.pick = «todosDesdeUsuario», la de leer-todos.js.
     async fn leer_crudo(&self, spec: &Spec) -> Result<Value, Error> {
         if pick_del_asistente(&spec.valor).as_deref() != Some("todosDesdeUsuario") {
-            return self.correr("leer", spec, None, ESPERA_LEER).await;
+            return self.correr("leer", spec, &[], ESPERA_LEER).await;
         }
         let pedido_hecho = Cell::new(false);
         self.pedir_al_script(

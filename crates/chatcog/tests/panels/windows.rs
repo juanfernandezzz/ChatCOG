@@ -409,6 +409,8 @@ async fn grupos(a: &mut Anotador, ventana: Rc<Ventana>, datos: &Path) -> Res {
     a.grupo("techo externo", r);
     let r = surrogate_suelto(a, &b, &p).await;
     a.grupo("surrogate suelto", r);
+    let r = marca_del_final(a, &b).await;
+    a.grupo("marca del final", r);
     let r = sondeo(a, &b).await;
     a.grupo("sondeo", r);
     let r = caida_del_renderer(a, &b, &p).await;
@@ -1775,6 +1777,42 @@ async fn surrogate_suelto(a: &mut Anotador, b: &Banco, p: &Panel) -> Res {
             otro => format!("ExecuteScript no devuelve el texto ({otro:?})"),
         }
     ));
+    Ok(())
+}
+
+/// La marca que pidió la app se ve en el sondeo y sale del texto, y solo en una respuesta a lo último que se pegó.
+async fn marca_del_final(a: &mut Anotador, b: &Banco) -> Res {
+    let id = "prueba-m";
+    let p = b.abrir(id, "turnos.html", SPEC_ENVIO).await?;
+    b.web.expect_mark(id, &"[[FIN]]".into());
+    // Una respuesta que ya estaba, también con la marca.
+    let responder = |texto: &str| {
+        p.run_script(&format!(
+            "document.body.insertAdjacentHTML('beforeend', '<div class=\"respuesta\">{texto}</div>'); 'ok'"
+        ))
+    };
+    responder("Antes<p>[[FIN]]</p>").await?;
+    b.pegar(id, &"Termina con [[FIN]]".into(), ESPERA_PEGAR)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    b.web.poll().await;
+    let previa = b.web.looks_finished(id);
+    responder("<p>Una respuesta</p><p><b>[[FIN]]</b></p>").await?;
+    b.web.poll().await;
+    let con = b.web.looks_finished(id);
+    let leida = b.leer(id).await;
+    b.web.expect_mark(id, &"".into());
+    let sin_pedirla = b.leer(id).await;
+    a.anotar(
+        !previa
+            && con
+            && txt(Some(&leida.text)) == "Una respuesta"
+            && txt(leida.html.as_ref()).contains("[[FIN]]")
+            && txt(Some(&sin_pedirla.text)).contains("[[FIN]]"),
+        "la marca del final se ve y sale solo del texto",
+        &format!("antes {previa}, después {con}, {leida:?}, sin marca {sin_pedirla:?}"),
+    );
+    b.web.close(id);
     Ok(())
 }
 

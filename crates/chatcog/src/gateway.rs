@@ -13,6 +13,7 @@ use wry::raw_window_handle::HasWindowHandle;
 
 use crate::error::Error;
 use crate::json::Value;
+use crate::marca::sin_marca;
 use crate::panel::{
     AnswerFile, Browser, ErrorEnvio, PageState, Panel, PasteError, Pasted, Reading, Spec,
 };
@@ -90,18 +91,31 @@ struct Participante {
     /// Sube con cada pegado: un estado pedido antes de pegar no dice que la respuesta nueva terminó.
     vuelta: u64,
     vuelta_del_estado: u64,
+    /// La marca con la que la app pidió terminar la respuesta; vacía si no pidió ninguna.
+    marca: Text,
+    /// En el último estado, la última respuesta terminaba con la marca.
+    con_marca: bool,
 }
 
 impl Participante {
+    /// El último estado, si ya hay en él una respuesta a lo último que se pegó.
+    fn con_respuesta(&self) -> Option<&PageState> {
+        let (e, p) = (self.estado.as_ref()?, self.pegado.as_ref()?);
+        (self.vuelta_del_estado == self.vuelta && e.answers > p.respuestas).then_some(e)
+    }
+
     fn respondio(&self) -> bool {
-        match (&self.estado, &self.pegado) {
-            (Some(e), Some(p)) => {
-                self.vuelta_del_estado == self.vuelta
-                    && e.finished.is_some()
-                    && e.answers > p.respuestas
-            }
-            _ => false,
-        }
+        self.con_respuesta().is_some_and(|e| e.finished.is_some())
+    }
+
+    /// Guarda un estado que se pidió cuando la vuelta y la marca eran esas; `cola` es el final de la última respuesta.
+    fn anotar(&mut self, estado: Option<(PageState, Text)>, vuelta: u64, marca: &Text) {
+        self.vuelta_del_estado = vuelta;
+        self.con_marca = self.marca == *marca
+            && estado
+                .as_ref()
+                .is_some_and(|(_, cola)| sin_marca(cola, marca).is_some());
+        self.estado = estado.map(|(e, _)| e);
     }
 
     fn pegar(&mut self, pegado: Pegado) {
@@ -412,12 +426,34 @@ impl Gateway {
         });
     }
 
-    /// Forgets what was pasted in an id and whether it was sent.
+    /// Forgets what was pasted in an id, whether it was sent and the mark its answer was expected to end with.
     pub fn forget(&self, id: &str) {
         self.con(id, |p| {
             p.pegado = None;
             p.enviado = false;
+            p.marca = Text::default();
+            p.con_marca = false;
         });
+    }
+
+    /// Says which mark the answers of an id should end with, because the app asked for it in its prompt: the engine adds
+    /// nothing to the text it pastes. An empty mark removes it, and one without letters or digits is never found.
+    pub fn expect_mark(&self, id: &str, mark: &Text) {
+        self.con(id, |p| {
+            p.marca = mark.clone();
+            p.con_marca = false;
+        });
+    }
+
+    /// Whether, in the last poll, the answer to the last text pasted ended with the mark of [`Gateway::expect_mark`]. The
+    /// spaces and the formatting around the mark do not count. An answer without the mark may be finished too, and it is
+    /// read the same.
+    pub fn looks_finished(&self, id: &str) -> bool {
+        self.0
+            .participantes
+            .borrow()
+            .get(id)
+            .is_some_and(|p| p.con_marca && p.con_respuesta().is_some())
     }
 
     /// Whether the last text pasted in an id was sent.
@@ -470,18 +506,30 @@ impl Gateway {
             .participantes
             .borrow()
             .iter()
-            .filter_map(|(id, p)| Some((id.clone(), p.panel.clone()?, p.spec.clone(), p.vuelta)))
+            .filter_map(|(id, p)| {
+                Some((
+                    id.clone(),
+                    p.panel.clone()?,
+                    p.spec.clone(),
+                    p.vuelta,
+                    p.marca.clone(),
+                ))
+            })
             .collect();
         todos(
             abiertos
                 .into_iter()
-                .map(|(id, panel, spec, vuelta)| async move {
-                    let estado = panel.estado(&spec).await.ok();
+                .map(|(id, panel, spec, vuelta, marca)| async move {
+                    // El doble de la marca, por los espacios que la página le ponga en medio, y algo de formato detrás.
+                    let cola = match marca.len_utf16() {
+                        0 => 0,
+                        n => 2 * n + 200,
+                    };
+                    let estado = panel.estado(&spec, cola).await.ok();
                     self.con(&id, |p| {
                         // El panel pudo cambiar mientras respondía.
                         if p.panel.as_ref().is_some_and(|q| Rc::ptr_eq(q, &panel)) {
-                            p.estado = estado;
-                            p.vuelta_del_estado = vuelta;
+                            p.anotar(estado, vuelta, &marca);
                         }
                     });
                 }),
@@ -494,7 +542,8 @@ impl Gateway {
         self.0.participantes.borrow().get(id)?.estado.clone()
     }
 
-    /// Whether the page finished an answer to the last text pasted.
+    /// Whether the page seems to have finished an answer to the last text pasted. It is the sign of [`PageState::finished`],
+    /// which can be wrong: the person decides when it is the end.
     pub fn answered(&self, id: &str) -> bool {
         self.0
             .participantes
@@ -503,7 +552,8 @@ impl Gateway {
             .is_some_and(Participante::respondio)
     }
 
-    /// Reads the answers of these ids, all at once; what went wrong with one is in its reading.
+    /// Reads the answers of these ids, all at once; what went wrong with one is in its reading. The mark of
+    /// [`Gateway::expect_mark`] is taken off the end of `text`; `html` stays as the page gave it.
     pub async fn read(&self, ids: &[String]) -> Vec<(String, Reading)> {
         todos(ids.iter().map(|id| async move {
             let lectura = match self.abierto(id) {
@@ -517,6 +567,8 @@ impl Gateway {
                     if l.problem.is_none() || sin_respuesta {
                         (l.user_messages, l.download_link) = panel.sondear_chat(&spec).await;
                     }
+                    let marca = self.con(id, |p| p.marca.clone());
+                    l.text = sin_marca(&l.text, &marca).unwrap_or(l.text);
                     l
                 }
                 Err(e) => Reading {
@@ -816,6 +868,61 @@ mod tests {
         assert!(!p.respondio(), "es la respuesta de antes");
         p.estado = Some(estado(None, 2));
         assert!(!p.respondio(), "todavía escribe");
+    }
+
+    #[test]
+    fn the_mark_counts_only_in_an_answer_to_the_last_paste() {
+        let g = Gateway::new("{}");
+        let marca = Text::from("[[FIN]]");
+        let pegar = || {
+            g.con("x", |p| {
+                p.pegar(Pegado {
+                    texto: "a".into(),
+                    mensajes: 2,
+                    respuestas: 1,
+                    saltos_cambiados: false,
+                })
+            })
+        };
+        // Lo que hace poll cuando la página contesta.
+        let contesta = |respuestas, cola: &str, marca: &Text| {
+            g.con("x", |p| {
+                p.anotar(
+                    Some((estado(None, respuestas), cola.into())),
+                    p.vuelta,
+                    marca,
+                )
+            });
+            g.looks_finished("x")
+        };
+        g.expect_mark("x", &marca);
+        assert!(!contesta(2, "ya [[FIN]]", &marca), "no se pegó nada");
+        pegar();
+        assert!(!g.looks_finished("x"), "ese estado se pidió antes de pegar");
+        assert!(
+            !contesta(1, "ya [[FIN]]", &marca),
+            "es la respuesta de antes"
+        );
+        assert!(!contesta(2, "[[FIN]] y sigue", &marca), "está en medio");
+        assert!(
+            contesta(2, "ya [[FIN]]", &marca),
+            "aunque no haya otra señal del fin"
+        );
+        assert!(!g.answered("x"), "la otra señal no cambia");
+        pegar();
+        assert!(!g.looks_finished("x"));
+        assert!(contesta(2, "ya [[FIN]]", &marca));
+        // Otra marca: lo que se miró con la de antes ya no vale, tampoco si la respuesta estaba en camino.
+        g.expect_mark("x", &"OTRA".into());
+        assert!(!g.looks_finished("x"));
+        assert!(!contesta(2, "ya [[FIN]]", &marca));
+        assert!(contesta(2, "ya OTRA", &"OTRA".into()));
+        g.expect_mark("x", &"".into());
+        assert!(!contesta(2, "ya OTRA", &"".into()));
+        g.expect_mark("x", &marca);
+        g.forget("x");
+        pegar();
+        assert!(!contesta(2, "ya [[FIN]]", &"".into()));
     }
 
     #[test]
