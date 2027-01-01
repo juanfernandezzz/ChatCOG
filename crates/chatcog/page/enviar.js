@@ -18,7 +18,11 @@
         return r;
     };
     const desactivado = (b) => b.disabled === true || b.getAttribute("aria-disabled") === "true";
-    async function enviar(spec, texto, previos) {
+    async function enviar(spec, texto, previos, vence) {
+        const siSigue = () => {
+            if (vence && Date.now() >= vence)
+                throw new Error("expired");
+        };
         if (typeof leerCompositor !== "function" || typeof cuentas !== "function" || typeof buscar !== "function"
             || typeof buscarTodos !== "function" || typeof dormir !== "function")
             throw new Error("send-without-page-script");
@@ -35,6 +39,7 @@
         const previo = spec.antesDeEnviar;
         const despertar = previo?.selector ? buscar(previo.selector) : null;
         if (despertar) {
+            siSigue();
             despertar.click();
             await dormir(Math.min(previo.esperaMs ?? 0, 5000));
             const tras = leerCompositor(spec) ?? "";
@@ -47,6 +52,7 @@
             const c = buscar(spec.composer.selector);
             if (!c)
                 return { estado: "compositor-vacio" };
+            siSigue();
             c.focus();
             const tecla = spec.submit.key ?? "Enter";
             const codigo = tecla === "Enter" ? 13 : 0;
@@ -68,6 +74,7 @@
             const ahora = leerCompositor(spec) ?? "";
             if (normal(ahora) !== normal(texto) && normal(sinSkill(ahora)) !== normal(texto))
                 return { estado: "compositor-distinto" };
+            siSigue();
             boton.click();
         }
         // Salió si el compositor quedó vacío o apareció el mensaje enviado. Nunca se pulsa de nuevo.
@@ -92,10 +99,13 @@
             catch (e) {
                 return `error:not-json:${e instanceof Error ? e.message : String(e)}`;
             }
+            // Lo que llega cuando el motor ya se rindió no se hace.
+            if (p.vence && Date.now() >= p.vence)
+                return "error:expired:";
             // Un pedido que Rust dejó de consultar (venció a los 40 s) no se acumula.
             pedidos.clear();
             pedidos.set(p.id, { estado: "pendiente" });
-            enviar(p.spec, p.texto ?? "", p.previos ?? 0).then((resultado) => pedidos.set(p.id, { estado: "listo", resultado }), (e) => pedidos.set(p.id, { estado: "error", error: e instanceof Error ? e.message : String(e) }));
+            enviar(p.spec, p.texto ?? "", p.previos ?? 0, p.vence).then((resultado) => pedidos.set(p.id, { estado: "listo", resultado }), (e) => pedidos.set(p.id, { estado: "error", error: e instanceof Error ? e.message : String(e) }));
             return "ok";
         },
         consultar(id) {

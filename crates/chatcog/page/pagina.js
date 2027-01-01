@@ -1,5 +1,10 @@
 "use strict";
 const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
+// El motor ya dejó de esperar este pedido: nada de lo que falta se hace. `vence`, en milisegundos de Date.now, puede faltar.
+function siSigue(vence) {
+    if (vence && Date.now() >= vence)
+        throw new Error("expired");
+}
 function buscar(selector) {
     try {
         return document.querySelector(selector);
@@ -140,9 +145,10 @@ function conSaltos(t) {
 function cuentas(spec) {
     return { mensajes: buscarTodos(spec.userMessage?.selector).length, respuestas: buscarTodos(spec.assistantMessage?.selector).length };
 }
-async function escribir(spec, texto) {
+async function escribir(spec, texto, vence) {
     texto = texto.replace(/\r\n?/g, "\n");
     const compositor = await esperarElemento(spec.composer.selector, spec.timeouts?.composerMs ?? 15000);
+    siSigue(vence);
     if (!compositor)
         return { ok: false, error: "no-composer", ms: 0, textoFinal: "", caracteresEscritos: texto.length, caracteresPresentes: 0, ...cuentas(spec) };
     const leer = () => leerTexto(compositor, spec.composer.kind);
@@ -287,7 +293,7 @@ async function leerCanvas(spec, nodo) {
 }
 // La última tarjeta que leerArchivos abrió y lo que mostró: si el visor sigue igual, ya es su contenido.
 const visor = { tarjeta: null, texto: "" };
-async function leerArchivos(spec, nodo) {
+async function leerArchivos(spec, nodo, vence) {
     const a = spec.archivos;
     if (!a || !nodo)
         return null;
@@ -307,6 +313,7 @@ async function leerArchivos(spec, nodo) {
     const htmls = [];
     let leidos = 0;
     for (const t of tarjetas) {
+        siSigue(vence);
         const titulo = (t.querySelector(a.titulo)?.textContent ?? "").trim();
         // Lo que el visor mostraba antes del clic es de otro archivo, salvo que otro documento traiga lo mismo.
         const previo = contenido();
@@ -358,10 +365,10 @@ function textoConEspacios(el) {
     }
     return t.replace(/\s+/g, " ").trim();
 }
-async function leer(spec) {
+async function leer(spec, vence) {
     const nodo = ultimoNodoAsistente(spec);
     const canvas = await leerCanvas(spec, nodo);
-    const archivos = await leerArchivos(spec, nodo);
+    const archivos = await leerArchivos(spec, nodo, vence);
     const mensaje = textoDelAsistente(spec, nodo);
     const base = canvas ? `${mensaje}\n\n${canvas.texto}` : mensaje;
     const falla = spec.fallaDeCarga ? nodo?.querySelector(spec.fallaDeCarga) : null;
@@ -507,9 +514,9 @@ function inputArchivo(spec) {
     const correr = (p) => {
         switch (p.op) {
             case "escribir":
-                return escribir(p.spec, p.texto ?? "");
+                return escribir(p.spec, p.texto ?? "", p.vence);
             case "leer":
-                return leer(p.spec);
+                return leer(p.spec, p.vence);
             case "leerCompositor":
                 return Promise.resolve(leerCompositor(p.spec));
             case "chatVacio":
@@ -534,6 +541,9 @@ function inputArchivo(spec) {
             catch (e) {
                 return `error:not-json:${e instanceof Error ? e.message : String(e)}`;
             }
+            // Lo que llega cuando el motor ya se rindió no se hace.
+            if (p.vence && Date.now() >= p.vence)
+                return "error:expired:";
             pedidos.set(p.id, { estado: "pendiente" });
             correr(p).then((resultado) => pedidos.set(p.id, { estado: "listo", resultado }), (e) => pedidos.set(p.id, { estado: "error", error: e instanceof Error ? e.message : String(e) }));
             return "ok";

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -171,6 +171,12 @@ pub(crate) type AlFallar = Rc<dyn Fn(&str)>;
 /// 100 ms fijos, una operación corta esperaba de más hasta un sexto de lo que tarda.
 fn entre_consultas(lleva: Duration) -> Duration {
     (lleva / 20).clamp(Duration::from_millis(20), Duration::from_millis(100))
+}
+
+/// La hora en que vence una espera, en milisegundos de Date.now: la página corre en la misma máquina.
+fn vence_en(limite: Instant) -> u128 {
+    let ahora = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+    (ahora + limite.saturating_duration_since(Instant::now())).as_millis()
 }
 
 /// How the program wants its browser.
@@ -1013,13 +1019,17 @@ impl Panel {
             // Cada surrogate suelto queda como \uXXXX: el pedido es UTF-8 válido y nada se pierde.
             json::write(valor, &mut pedido);
         }
-        pedido.push(b'}');
+        // Una página trabada puede correr esto cuando ya nadie lo espera: con esta hora sabe que no tiene que hacerlo.
+        pedido.extend_from_slice(format!(",\"vence\":{}}}", vence_en(limite)).as_bytes());
         // Desde aquí el clic pudo ocurrir aunque la respuesta falle.
         pedido_hecho.set(true);
         let pedir = llamada("pedir", &String::from_utf8_lossy(&pedido), objeto);
         let r = ejecutar(&pedir).await?;
         if r != "\"ok\"" {
             let codigo = json::parse(&r).and_then(|v| texto_de(Some(&v)));
+            if codigo.as_deref() == Some("error:expired:") {
+                return Err(vencida);
+            }
             return Err(Error::from_request(codigo.as_deref(), r));
         }
         let consultar = llamada("consultar", &id, objeto);
@@ -1037,9 +1047,12 @@ impl Panel {
                     return Ok(campo(&estado, "resultado").cloned().unwrap_or(Value::Null));
                 }
                 Some("error") => {
-                    return Err(Error::from_page(
-                        texto_de(campo(&estado, "error")).unwrap_or_default(),
-                    ));
+                    let codigo = texto_de(campo(&estado, "error")).unwrap_or_default();
+                    return Err(if codigo == "expired" {
+                        vencida
+                    } else {
+                        Error::from_page(codigo)
+                    });
                 }
                 _ => {}
             }

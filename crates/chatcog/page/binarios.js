@@ -181,6 +181,9 @@
             catch (e) {
                 return `error:not-json:${e instanceof Error ? e.message : String(e)}`;
             }
+            // Lo que llega cuando el motor ya se rindió no se hace.
+            if (p.vence && Date.now() >= p.vence)
+                return "error:expired:";
             const op = p.op === "listar" ? listar(p.spec) : p.op === "entregar" ? entregar(p.texto) : p.op === "fuentes" ? fuentes(p.spec) : null;
             if (!op)
                 return `error:unknown-operation:${p.op}`;

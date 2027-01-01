@@ -6,10 +6,10 @@
     const w = window;
     if (w.__chatcogAll?.huella === "chatcog-todos")
         return;
-    async function leerTodos(spec) {
+    async function leerTodos(spec, vence) {
         if (typeof leer !== "function" || typeof buscarTodos !== "function" || typeof textoDelAsistente !== "function")
             throw new Error("read-without-page-script");
-        const base = await leer(spec);
+        const base = await leer(spec, vence);
         const usuarios = buscarTodos(spec.userMessage?.selector);
         const ultimo = usuarios[usuarios.length - 1] ?? null;
         // Sin mensaje del usuario que anclar, no se devuelve una lectura que parezca completa.
@@ -38,9 +38,12 @@
             catch (e) {
                 return `error:not-json:${e instanceof Error ? e.message : String(e)}`;
             }
+            // Lo que llega cuando el motor ya se rindió no se hace.
+            if (p.vence && Date.now() >= p.vence)
+                return "error:expired:";
             pedidos.clear();
             pedidos.set(p.id, { estado: "pendiente" });
-            leerTodos(p.spec).then((resultado) => pedidos.set(p.id, { estado: "listo", resultado }), (e) => pedidos.set(p.id, { estado: "error", error: e instanceof Error ? e.message : String(e) }));
+            leerTodos(p.spec, p.vence).then((resultado) => pedidos.set(p.id, { estado: "listo", resultado }), (e) => pedidos.set(p.id, { estado: "error", error: e instanceof Error ? e.message : String(e) }));
             return "ok";
         },
         consultar(id) {

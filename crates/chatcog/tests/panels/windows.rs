@@ -706,6 +706,19 @@ async fn escritura(a: &mut Anotador, b: &Banco) -> Res {
         "los saltos de línea que la página cambió se informan",
         &format!("{e:?}, aviso {aviso:?}"),
     );
+    // El compositor aparece cuando la app ya dejó de esperar: no se escribe en él.
+    p.run_script("compositor.remove(); setTimeout(() => document.body.append(Object.assign(document.createElement('textarea'), { id: 'compositor' })), 2000); 'ok'")
+        .await?;
+    let corta = Duration::from_secs(1);
+    let e = b.pegar("prueba-e4", &texto, corta).await;
+    sleep(Duration::from_secs(3)).await?;
+    let queda = b.web.composer("prueba-e4").await?;
+    a.anotar(
+        matches!(e, Err(PasteError::Failed(Error::OperationTimeout { .. })))
+            && queda == Some("".into()),
+        "después de vencer el pegado no se escribe nada",
+        &format!("{e:?}, el compositor quedó con {queda:?}"),
+    );
     b.web.close("prueba-e4");
     Ok(())
 }

@@ -320,3 +320,62 @@ fn a_space_next_to_a_line_break_is_not_a_changed_line_break() {
     );
     assert_eq!(r, r#"["text-changed",false]"#);
 }
+
+#[test]
+fn nothing_is_pasted_after_the_engine_gave_up() {
+    // El cuadro de texto aparece cuando la espera de la app ya venció.
+    let r = en_pagina(
+        "<main></main>",
+        PAGINA,
+        r##"
+        const spec = { ...SPECS.glm, composer: { selector: "#c", kind: "textarea" }, timeouts: { composerMs: 3000 } };
+        setTimeout(() => document.body.append(Object.assign(document.createElement("textarea"), { id: "c" })), 800);
+        const tarde = escribir(spec, "texto", { vence: Date.now() + 400 });
+        await pausa(1500);
+        const quedo = document.getElementById("c").value;
+        const reintento = await escribir(spec, "texto", { vence: Date.now() + 5000 });
+        return [quedo, (await tarde).error, reintento.ok, reintento.textoFinal];"##,
+    );
+    assert_eq!(r, r#"["","expired",true,"texto"]"#);
+}
+
+#[test]
+fn a_request_that_arrives_late_does_nothing() {
+    // Una página trabada corre al final lo que se le pidió antes de rendirse.
+    let r = en_pagina(
+        &pagina("turnos.html"),
+        &["pagina", "enviar", "leer-todos", "binarios"],
+        r##"
+        const spec = { ...SPECS.glm, composer: { selector: "#compositor", kind: "textarea" }, submit: { kind: "click", selector: "#enviar" }, userMessage: { selector: ".usuario" } };
+        const vence = Date.now() - 1;
+        const r = [(await escribir(spec, "hola", { vence })).error, compositor.value];
+        compositor.value = "hola";
+        r.push((await enviar(spec, "hola", { vence })).error, mensajes());
+        for (const [objeto, op] of [["__chatcogAll", "leer"], ["__chatcogFiles", "listar"]])
+            r.push((await pedir(objeto, op, spec, { vence })).error);
+        return r;"##,
+    );
+    assert_eq!(
+        r,
+        r#"["error:expired:","","error:expired:","","error:expired:","error:expired:"]"#
+    );
+}
+
+#[test]
+fn a_message_does_not_leave_after_the_engine_gave_up() {
+    // El botón se habilita cuando el motor ya dejó de esperar.
+    let r = en_pagina(
+        &pagina("turnos.html"),
+        CON_ENVIO,
+        r##"
+        const spec = { ...SPECS.glm, composer: { selector: "#compositor", kind: "textarea" }, submit: { kind: "click", selector: "#enviar" }, userMessage: { selector: ".usuario" }, timeouts: { submitReadyMs: 3000 } };
+        compositor.value = "hola";
+        const boton = document.getElementById("enviar");
+        boton.disabled = true;
+        setTimeout(() => boton.disabled = false, 800);
+        const r = await enviar(spec, "hola", { vence: Date.now() + 400 });
+        await pausa(800);
+        return [r.error, mensajes()];"##,
+    );
+    assert_eq!(r, r#"["expired",""]"#);
+}
