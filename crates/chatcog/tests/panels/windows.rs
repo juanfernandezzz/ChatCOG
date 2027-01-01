@@ -2058,6 +2058,8 @@ async fn medir_congelar(a: &mut Anotador, b: &Banco) -> Res {
             p.run_script(TRABAJO).await?;
             ids.push(id);
         }
+        // Como una app: el motor da por quieta una respuesta solo después de verla dos veces.
+        b.web.poll().await;
         sleep(Duration::from_secs(2)).await?;
         for ronda in 1..=2 {
             let marcha = gastar().await?;
