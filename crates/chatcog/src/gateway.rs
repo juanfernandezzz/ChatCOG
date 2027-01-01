@@ -561,8 +561,9 @@ impl Gateway {
 
     /// Freezes the page of an id, for when the app already has its text and its files: it stays in memory and does not
     /// reload when it comes back, but it runs nothing and does not repaint, so it costs no processor. Answers whether it is
-    /// frozen: it is not if the page is writing or has yet to answer what was sent, if its files are being saved or if [`Gateway::set_freezing`] is off. In a
-    /// page that only tells the end of an answer by being still, that takes its quiet time after the last change.
+    /// frozen: it is not if the page is writing or has yet to answer what was sent, if its files are being saved or if
+    /// [`Gateway::set_freezing`] is off. In a page that only tells the end of an answer by being still, that takes its quiet
+    /// time after the engine first sees the last change: keep calling `poll` until then.
     ///
     /// Whatever the engine does in the page unfreezes it first, without the app asking: paste, read, send, bring it to the
     /// front, focus it, go to an address, reload it. `poll` skips it and keeps its last state. A page that stays on screen

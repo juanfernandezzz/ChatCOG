@@ -1038,7 +1038,10 @@ async fn bloques_svg(a: &mut Anotador, b: &Banco) -> Res {
         });
         let nada = b.web.files(id, &carpeta).await?;
         a.anotar(
-            sin_codigos == antes && l.text != antes.text && nada.is_empty(),
+            sin_codigos == antes
+                && l.text != antes.text
+                && l.markdown != antes.markdown
+                && nada.is_empty(),
             &format!("{proveedor}: fuera de los bloques SVG la lectura no cambia"),
             &format!(
                 "sin el campo {:?}, archivos {nada:?}",
@@ -2075,7 +2078,7 @@ async fn medir_congelar(a: &mut Anotador, b: &Banco) -> Res {
             let congeladas = gastar().await?;
             let quedaron = ids.iter().filter(|id| b.web.is_frozen(id)).count();
             a.medido(&format!(
-                "congelar, {cuantas} páginas congeladas, ronda {ronda}: {congeladas}"
+                "congelar, {quedaron} de {cuantas} páginas congeladas, ronda {ronda}: {congeladas}"
             ));
             let mut vueltas = Vec::new();
             for id in &ids {
