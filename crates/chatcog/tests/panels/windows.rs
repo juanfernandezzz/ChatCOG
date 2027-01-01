@@ -409,6 +409,8 @@ async fn grupos(a: &mut Anotador, ventana: Rc<Ventana>, datos: &Path) -> Res {
     a.grupo("techo externo", r);
     let r = surrogate_suelto(a, &b, &p).await;
     a.grupo("surrogate suelto", r);
+    let r = sin_compositor(a, &b).await;
+    a.grupo("sin compositor", r);
     let r = marca_del_final(a, &b).await;
     a.grupo("marca del final", r);
     let r = sondeo(a, &b).await;
@@ -1777,6 +1779,49 @@ async fn surrogate_suelto(a: &mut Anotador, b: &Banco, p: &Panel) -> Res {
             otro => format!("ExecuteScript no devuelve el texto ({otro:?})"),
         }
     ));
+    Ok(())
+}
+
+/// Sin compositor, la causa sale de la señal de la descripción, y NoComposer sigue igual.
+async fn sin_compositor(a: &mut Anotador, b: &Banco) -> Res {
+    let id = "prueba-c";
+    let con = |selector: &str| -> Res<String> {
+        let senal = json::parse(&format!(r#"{{"selector":"{selector}"}}"#)).ok_or("la señal")?;
+        con_campo(SPEC_ENVIO, &["sinSesion"], senal)
+    };
+    let p = b.abrir(id, "turnos.html", &con("#nuevo")?).await?;
+    let mut causas = vec![b.web.why_no_composer(id).await];
+    p.run_script("document.getElementById('compositor').remove(); 'ok'")
+        .await?;
+    for s in [con("#nuevo")?, con("#no-esta")?, SPEC_ENVIO.into()] {
+        b.describir(id, "turnos.html", &s)?;
+        causas.push(b.web.why_no_composer(id).await);
+    }
+    let corta = con_campo(
+        SPEC_ENVIO,
+        &["timeouts"],
+        json::parse(r#"{"composerMs":200}"#).ok_or("el techo")?,
+    )?;
+    b.describir(id, "turnos.html", &corta)?;
+    let pegado = b.pegar(id, &"a".into(), ESPERA_PEGAR).await;
+    let codigo = |m: &str| {
+        Some(Error::Page {
+            message: m.to_string(),
+        })
+    };
+    a.anotar(
+        causas
+            == [
+                None,
+                codigo("signed-out"),
+                codigo("page-changed"),
+                codigo("composer-missing"),
+            ]
+            && pegado == Err(PasteError::NoComposer),
+        "un compositor que falta dice por qué",
+        &format!("{causas:?}, {pegado:?}"),
+    );
+    b.web.close(id);
     Ok(())
 }
 

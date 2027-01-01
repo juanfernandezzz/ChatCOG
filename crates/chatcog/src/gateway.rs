@@ -234,6 +234,19 @@ fn resultado(r: Result<(String, bool), ErrorEnvio>) -> SendOutcome {
     })
 }
 
+/// La causa que da diagnostico de pagina.js, como error.
+fn codigo_sin_compositor(diagnostico: &Value) -> Option<Error> {
+    let Value::Object(campos) = diagnostico else {
+        return None;
+    };
+    campos.iter().find_map(|(k, v)| match v {
+        Value::Text(t) if k.as_str() == Some("sinCompositor") => Some(Error::Page {
+            message: t.to_string_lossy().into_owned(),
+        }),
+        _ => None,
+    })
+}
+
 fn vacio(t: &Text) -> bool {
     t.to_string_lossy().trim().is_empty()
 }
@@ -599,6 +612,17 @@ impl Gateway {
         panel.capturar_binarios(&spec, folder).await
     }
 
+    /// Why the page shows no composer, to ask after [`PasteError::NoComposer`]; None if it shows one. It is an
+    /// `Error::Page` with one of these messages: `signed-out`, the page shows the sign that its description gives for a
+    /// closed session (`sinSesion`); `page-changed`, it does not show that sign either; `composer-missing`, the
+    /// description gives no sign, so there is no telling. A page that does not answer gives its own error.
+    pub async fn why_no_composer(&self, id: &str) -> Option<Error> {
+        match self.diagnose(id).await {
+            Ok(d) => codigo_sin_compositor(&d),
+            Err(e) => Some(e),
+        }
+    }
+
     /// What the page description finds in the page, to see why something fails. It only reads.
     pub async fn diagnose(&self, id: &str) -> Result<Value, Error> {
         let (panel, spec) = self.abierto(id)?;
@@ -760,6 +784,7 @@ mod tests {
         correr(async move {
             assert_eq!(h.composer("x").await, Err(Error::PanelClosed));
             assert_eq!(h.new_chat("x").await, Err(Error::PanelClosed));
+            assert_eq!(h.why_no_composer("x").await, Some(Error::PanelClosed));
             assert_eq!(h.attach("x", &[]).await, Err(Error::PanelClosed));
             let r = h.paste(&[("x".into(), "a".into())], Duration::ZERO).await;
             assert_eq!(r[0].1, Err(PasteError::Failed(Error::PanelClosed)));
@@ -923,6 +948,21 @@ mod tests {
         g.forget("x");
         pegar();
         assert!(!contesta(2, "ya [[FIN]]", &"".into()));
+    }
+
+    #[test]
+    fn the_cause_of_a_missing_composer_is_a_page_code() {
+        let causa = |d: &str| codigo_sin_compositor(&crate::json::parse(d).unwrap());
+        let error = |message: &str| {
+            Some(Error::Page {
+                message: message.into(),
+            })
+        };
+        assert_eq!(
+            causa(r#"{"url":"x","sinCompositor":"signed-out"}"#),
+            error("signed-out")
+        );
+        assert_eq!(causa(r#"{"url":"x","sinCompositor":null}"#), None);
     }
 
     #[test]

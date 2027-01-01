@@ -217,6 +217,26 @@ fn the_state_brings_the_end_of_the_last_answer_when_asked() {
 }
 
 #[test]
+fn a_missing_composer_says_why() {
+    let r = en_pagina(
+        r#"<a id="entrar" href="/login">Log in</a>"#,
+        PAGINA,
+        r##"
+        const { sinSesion, ...sin } = SPECS.grok;
+        const con = (selector) => ({ ...sin, sinSesion: { selector } });
+        const causa = async (spec) => (await pedir("__chatcog", "diagnostico", spec)).sinCompositor;
+        const r = [await causa(con("#entrar")), await causa(con("#otra")), await causa(con("a[")), await causa(sin)];
+        document.body.insertAdjacentHTML("beforeend", '<div id="cuadro" contenteditable="true"></div>');
+        const composer = { ...sin.composer, selector: "#cuadro" };
+        return [...r, await causa({ ...con("#entrar"), composer }), (await escribir({ ...con("#entrar"), timeouts: { composerMs: 100 } }, "a")).error];"##,
+    );
+    assert_eq!(
+        r,
+        r#"["signed-out","page-changed","page-changed","composer-missing",null,"no-composer"]"#
+    );
+}
+
+#[test]
 fn a_message_leaves_only_with_its_text_and_an_enabled_button() {
     let r = en_pagina(
         &pagina("turnos.html"),

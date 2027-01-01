@@ -480,9 +480,18 @@ function contar(selector) {
         return "invalido";
     }
 }
+// Por qué no está el compositor; null si está. Sin una señal de sesión cerrada en la descripción no se sabe más.
+function sinCompositor(spec) {
+    if (buscar(spec.composer.selector))
+        return null;
+    if (!spec.sinSesion)
+        return "composer-missing";
+    return buscar(spec.sinSesion.selector) ? "signed-out" : "page-changed";
+}
 function diagnostico(spec) {
     const selectores = {
         "composer.selector": contar(spec.composer.selector),
+        "sinSesion.selector": contar(spec.sinSesion?.selector),
         "assistantMessage.selector": contar(spec.assistantMessage.selector),
         "userMessage.selector": contar(spec.userMessage?.selector),
         "modelLabel.selector": contar(spec.modelLabel?.selector),
@@ -520,7 +529,7 @@ function diagnostico(spec) {
         return { ...describir(f), origen, titulo: recortar(f.getAttribute("title") ?? "") };
     });
     const shadowRoots = buscarTodos("*").filter((el) => el.shadowRoot !== null).slice(0, 20).map(describir);
-    return { url: location.origin + location.pathname, selectores, cuadrosDeTexto, textoLargo, controlesCercaDelCompositor: controles, iframes, shadowRoots };
+    return { url: location.origin + location.pathname, sinCompositor: sinCompositor(spec), selectores, cuadrosDeTexto, textoLargo, controlesCercaDelCompositor: controles, iframes, shadowRoots };
 }
 function inputArchivo(spec) {
     document.querySelectorAll("[data-chatcog-file]").forEach((el) => el.removeAttribute("data-chatcog-file"));
