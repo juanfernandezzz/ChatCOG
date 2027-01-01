@@ -310,7 +310,7 @@ fn the_markdown_keeps_what_an_odd_page_gives() {
             '<div><span>python</span><code class="language-python">if a:\n    b()</code></div>',
             "<div><span>sh</span><code>cd a\nls</code></div>",
             '<p>Corre: <code style="white-space:pre">a = 1\nb = 2</code></p>',
-        ].map(md);"##,
+        ].map(md).concat((() => { const c = document.createElement("code"); c.textContent = "x\ny"; return __chatcogMarkdown(c); })());"##,
     );
     let Some(json::Value::List(r)) = json::parse(&r) else {
         panic!("{r}");
@@ -338,6 +338,7 @@ fn the_markdown_keeps_what_an_odd_page_gives() {
             "python\n\n```python\nif a:\n    b()\n```",
             "sh\n\n```\ncd a\nls\n```",
             "Corre:\n\n```\na = 1\nb = 2\n```",
+            "```\nx\ny\n```",
         ]
     );
 }

@@ -186,7 +186,7 @@ window.__chatcogMarkdown ??= (() => {
     function enBloque(s, el) {
         return s.corte === null && s.puestas.length === 0 && /\S\s*\n\s*\S/.test(lineas(el))
             && (!!el.querySelector("br") || lenguaje(el) !== "" || /^(pre|break)/.test(el.style.whiteSpace)
-                || ![...el.parentNode.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.data.trim() !== ""));
+                || ![...el.parentNode?.childNodes ?? []].some((n) => n.nodeType === Node.TEXT_NODE && n.data.trim() !== ""));
     }
     function tabla(s, el) {
         const filas = [];
