@@ -1027,6 +1027,15 @@ async fn bloques_svg(a: &mut Anotador, b: &Banco) -> Res {
             .fold(texto, |t, svg| t.replacen(&format!("{svg}\n"), "", 1))
             .as_str()
             .into();
+        // En el Markdown, cada código va entre cercos.
+        sin_codigos.markdown = l.markdown.as_ref().map(|m| {
+            SVG.iter()
+                .fold(txt(Some(m)), |t, svg| {
+                    t.replacen(&format!("```svg\n{svg}\n```\n\n"), "", 1)
+                })
+                .as_str()
+                .into()
+        });
         let nada = b.web.files(id, &carpeta).await?;
         a.anotar(
             sin_codigos == antes && l.text != antes.text && nada.is_empty(),
