@@ -566,7 +566,7 @@ impl Gateway {
     }
 
     /// Reads the answers of these ids, all at once; what went wrong with one is in its reading. The mark of
-    /// [`Gateway::expect_mark`] is taken off the end of `text`; `html` stays as the page gave it.
+    /// [`Gateway::expect_mark`] is taken off the end of `text` and `markdown`; `html` stays as the page gave it.
     pub async fn read(&self, ids: &[String]) -> Vec<(String, Reading)> {
         todos(ids.iter().map(|id| async move {
             let lectura = match self.abierto(id) {
@@ -582,6 +582,7 @@ impl Gateway {
                     }
                     let marca = self.con(id, |p| p.marca.clone());
                     l.text = sin_marca(&l.text, &marca).unwrap_or(l.text);
+                    l.markdown = l.markdown.map(|m| sin_marca(&m, &marca).unwrap_or(m));
                     l
                 }
                 Err(e) => Reading {

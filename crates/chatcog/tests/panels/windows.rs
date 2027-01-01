@@ -1094,6 +1094,13 @@ async fn iframe_de_otro_origen(a: &mut Anotador, b: &Banco) -> Res {
         "la lectura junta la respuesta y el informe del iframe",
         &format!("error {:?}, texto \"{texto}\"", l.problem),
     );
+    let markdown = txt(l.markdown.as_ref());
+    a.anotar(
+        markdown.ends_with("\n\nINFORME DE PRUEBA: contenido del iframe de otro origen.")
+            && !markdown.trim_start().starts_with("INFORME DE PRUEBA"),
+        "el Markdown trae también el informe del iframe",
+        &format!("markdown \"{markdown}\""),
+    );
     // Sin ese iframe, la burbuja sola no pasa por respuesta.
     b.describir("prueba-i", "chatgpt.html", &real)?;
     let l = b.leer("prueba-i").await;

@@ -10,6 +10,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use chatcog::json;
+
 /// Ningún caso se cuelga: pasado esto, falla.
 const TECHO: Duration = Duration::from_secs(60);
 
@@ -152,8 +154,8 @@ fn pagina(nombre: &str) -> String {
     std::fs::read_to_string(ruta).expect(nombre)
 }
 
-const PAGINA: &[&str] = &["pagina"];
-const CON_ENVIO: &[&str] = &["pagina", "enviar"];
+const PAGINA: &[&str] = &["markdown", "pagina"];
+const CON_ENVIO: &[&str] = &["markdown", "pagina", "enviar"];
 
 #[test]
 fn every_selector_of_the_descriptions_is_valid() {
@@ -214,6 +216,108 @@ fn the_state_brings_the_end_of_the_last_answer_when_asked() {
         r,
         r#"["","larga","\n[[FIN]]","Una respuesta larga\n[[FIN]]"]"#
     );
+}
+
+const CON_FORMATO: &str = r##"## Un *título*
+
+Texto con **negrita** y *cursiva*,
+**dos tramos**, ``let a = `b`;`` y [un enlace](ORIGEN/camino?a=1#b).
+
+Son 10<sup>-3</sup> m, H<sub>2</sub>O, 42<sup>[1](<https://fuente.test/a_(b)>)</sup> y
+$x^2$
+o y<sup>z<sup>3</sup></sup>.
+
+3. Tres
+
+   Otro párrafo
+4. Cuatro
+   - uno
+   - dos
+
+     ```sh
+     ls
+     cd
+     ```
+
+> Una cita
+>
+> de dos párrafos
+
+| País | a \| b |
+| --- | --- |
+| Chile | **1**<br>dos |
+|  | 3 |
+
+|  |  |
+| --- | --- |
+| sin | encabezado |
+
+````python
+if a:
+    print("```")
+````
+
+---
+
+1\. no es lista  
+\# no es título
+
+2 * 3 * 4, \*literal\*, snake_case, \<b>, [no\](enlace) y \\\*
+
+sin dirección, [correo](mailto:a@b.test), ftp"##;
+
+#[test]
+fn an_answer_is_read_as_markdown_too() {
+    // El mismo texto que sin el Markdown: la copia es una sola, y el Markdown se saca antes.
+    let r = en_pagina(
+        &pagina("markdown.html"),
+        PAGINA,
+        r##"
+        const spec = { composer: { selector: "#no", kind: "textarea" }, assistantMessage: { selector: ".respuesta", exclude: [".excluido"] }, userMessage: { selector: ".usuario" }, completion: { kind: "quiescence", quiescenceMs: 1500 } };
+        const r = await leer(spec);
+        const nada = await leer({ ...spec, assistantMessage: { selector: ".otra" } });
+        return [r.markdown, nada.markdown, nada.text].map((t) => t?.replaceAll(location.origin, "ORIGEN"));"##,
+    );
+    let Some(json::Value::List(r)) = json::parse(&r) else {
+        panic!("{r}");
+    };
+    let texto = |i: usize| match &r[i] {
+        json::Value::Text(t) => Some(t.to_string_lossy()),
+        _ => None,
+    };
+    assert_eq!(texto(0).as_deref(), Some(CON_FORMATO));
+    assert_eq!((texto(1), texto(2).as_deref()), (None, Some("")));
+}
+
+#[test]
+fn the_markdown_joins_the_same_parts_as_the_text() {
+    let r = en_pagina(
+        r#"<div class="usuario">a</div>
+<div class="turno"><div class="respuesta"><p>Uno</p><div class="svg" data-codigo="<svg/>">dibujo</div></div></div>
+<div class="turno"><div class="respuesta"><b>Dos</b><button class="abrir">Ver</button></div></div>
+<div class="respuesta" id="vacia"> </div>
+<div id="lienzo"><h1>Informe</h1></div>"#,
+        &["markdown", "pagina", "leer-todos"],
+        r##"
+        const spec = { composer: { selector: "#no", kind: "textarea" }, assistantMessage: { selector: ".respuesta", exclude: ["button"] }, userMessage: { selector: ".usuario" }, completion: { kind: "quiescence", quiescenceMs: 1500 }, bloquesSvg: { selector: ".svg", atributo: "data-codigo" } };
+        const todas = await pedir("__chatcogAll", "leer", spec);
+        document.getElementById("vacia").remove();
+        const canvas = { mensaje: ".turno", abrir: ".abrir", contenido: "#lienzo", cerrar: ".cerrar" };
+        const una = await leer({ ...spec, canvas });
+        return [todas.text, todas.markdown, una.text, una.markdown];"##,
+    );
+    let esperado = [
+        "Uno\n<svg/>\n\nDos",
+        "Uno\n\n```svg\n<svg/>\n```\n\n**Dos**",
+        "Dos\n\nInforme",
+        "**Dos**\n\n# Informe",
+    ];
+    let mut b = Vec::new();
+    json::write(
+        &json::Value::List(esperado.map(|t| json::Value::Text(t.into())).into()),
+        &mut b,
+    );
+    assert_eq!(r, String::from_utf8(b).unwrap());
 }
 
 #[test]
@@ -414,7 +518,7 @@ fn a_request_that_arrives_late_does_nothing() {
     // Una página trabada corre al final lo que se le pidió antes de rendirse.
     let r = en_pagina(
         &pagina("turnos.html"),
-        &["pagina", "enviar", "leer-todos", "binarios"],
+        &["markdown", "pagina", "enviar", "leer-todos", "binarios"],
         r##"
         const spec = { ...SPECS.glm, composer: { selector: "#compositor", kind: "textarea" }, submit: { kind: "click", selector: "#enviar" }, userMessage: { selector: ".usuario" } };
         const vence = Date.now() - 1;
@@ -501,7 +605,7 @@ fn a_chat_inside_one_container_still_gives_the_question_of_the_answer() {
         document.querySelector("main").insertAdjacentHTML("beforeend", "<p class=p>P3</p>");
         const todas = await pedir("__chatcogAll", "leer", spec);
         return [una, (await leer(spec)).userText, todas.error, todas.userText];"##;
-    let r = en_pagina(html, &["pagina", "leer-todos"], caso);
+    let r = en_pagina(html, &["markdown", "pagina", "leer-todos"], caso);
     assert_eq!(r, r#"["P2","P2","answer-not-found","P3"]"#);
 }
 
@@ -512,7 +616,7 @@ fn the_names_of_the_engine_and_of_the_page_do_not_clash() {
 <textarea id="c"></textarea><button id="b" onclick="c.value = ''"></button>"##;
     let r = en_pagina(
         html,
-        &["pagina", "enviar", "leer-todos", "binarios"],
+        &["markdown", "pagina", "enviar", "leer-todos", "binarios"],
         r##"
         const spec = { ...SPECS.muse, composer: { selector: "#c", kind: "textarea" }, submit: { kind: "click", selector: "#b" }, antesDeEnviar: null, bloquesSvg: { selector: "[data-svg]", atributo: "data-svg" } };
         const r = [errores, typeof window.__chatcog, window.leer(), window.cuentas];

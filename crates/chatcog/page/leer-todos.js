@@ -1,7 +1,7 @@
 "use strict";
 // La lectura con assistantMessage.pick = "todosDesdeUsuario" (Muse responde en varios mensajes): junta todos
 // los mensajes del asistente que siguen al último mensaje del usuario. Usa las funciones de pagina.js (inyectado antes);
-// sin ellas no lee. No envía nada. Devuelve lo mismo que leer de pagina.js, con `text` y `html` de todos esos mensajes.
+// sin ellas no lee. No envía nada. Devuelve lo mismo que leer de pagina.js, con `text`, `markdown` y `html` de todos esos mensajes.
 (() => {
     const w = window;
     if (w.__chatcogAll?.huella === "chatcog-todos")
@@ -9,7 +9,7 @@
     async function leerTodos(spec, vence) {
         if (!w.__chatcog?.funciones)
             throw new Error("read-without-page-script");
-        const { leer, buscarTodos, textoDelAsistente, leerMensajeUsuario } = w.__chatcog.funciones;
+        const { leer, buscarTodos, leerRespuesta, leerMensajeUsuario } = w.__chatcog.funciones;
         const base = await leer(spec, vence);
         const usuarios = buscarTodos(spec.userMessage?.selector);
         const ultimo = usuarios[usuarios.length - 1] ?? null;
@@ -19,11 +19,13 @@
         const despues = buscarTodos(spec.assistantMessage.selector).filter((n) => !ultimo.contains(n) && (ultimo.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
         // Un mensaje anidado en otro se lee una sola vez, con el que lo contiene.
         const nodos = despues.filter((n) => !despues.some((o) => o !== n && o.contains(n)));
+        const mensajes = nodos.map((n) => leerRespuesta(spec, n)).filter((m) => m.texto.trim() !== "");
         // Si el asistente aún no respondió a ese mensaje, no se devuelve la respuesta anterior.
         return {
             ...base,
             error: base.error ?? (nodos.length > 0 ? null : "answer-not-found"),
-            text: nodos.map((n) => textoDelAsistente(spec, n)).filter((t) => t.trim() !== "").join("\n\n"),
+            text: mensajes.map((m) => m.texto).join("\n\n"),
+            markdown: nodos.length > 0 ? mensajes.map((m) => m.markdown).join("\n\n") : null,
             html: nodos.length > 0 ? nodos.map((n) => n.outerHTML).join("\n") : null,
             archivos: null,
             userText: leerMensajeUsuario(spec, null),

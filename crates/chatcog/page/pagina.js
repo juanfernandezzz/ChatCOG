@@ -216,9 +216,8 @@ function codigoSvg(spec, nodo) {
         return "";
     }
 }
-function textoDelAsistente(spec, nodo) {
-    if (!nodo)
-        return "";
+// La respuesta sin lo que la descripción excluye, y con el código de cada bloque SVG: de aquí salen el texto y el Markdown.
+function copiaDelAsistente(spec, nodo) {
     const copia = nodo.cloneNode(true);
     copia.querySelectorAll("style, script").forEach((n) => n.remove());
     if (spec.bloquesSvg) {
@@ -226,7 +225,7 @@ function textoDelAsistente(spec, nodo) {
             for (const n of copia.querySelectorAll(spec.bloquesSvg.selector)) {
                 const codigo = codigoSvg(spec, n);
                 if (codigo)
-                    n.replaceWith(Object.assign(document.createElement("pre"), { textContent: codigo }));
+                    n.replaceWith(Object.assign(document.createElement("pre"), { className: "language-svg", textContent: codigo }));
             }
         }
         catch {
@@ -239,7 +238,18 @@ function textoDelAsistente(spec, nodo) {
         catch {
         }
     }
-    return textoEnBloques(copia);
+    return copia;
+}
+function textoDelAsistente(spec, nodo) {
+    return nodo ? textoEnBloques(copiaDelAsistente(spec, nodo)) : "";
+}
+// El Markdown va primero: textoEnBloques cambia la copia.
+function enDosFormas(copia) {
+    const markdown = window.__chatcogMarkdown(copia);
+    return { texto: textoEnBloques(copia), markdown };
+}
+function leerRespuesta(spec, nodo) {
+    return enDosFormas(copiaDelAsistente(spec, nodo));
 }
 const BLOQUES_DE_TEXTO = "p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, tr, div, section, article, table, ul, ol, br, hr";
 function textoEnBloques(raiz) {
@@ -288,7 +298,7 @@ async function leerCanvas(spec, nodo) {
             return null;
         const copia = el.cloneNode(true);
         copia.querySelectorAll("style, script").forEach((n) => n.remove());
-        return { texto: textoEnBloques(copia), html: el.outerHTML };
+        return { ...enDosFormas(copia), html: el.outerHTML };
     }
     finally {
         if (!yaAbierto)
@@ -399,12 +409,12 @@ async function leer(spec, vence) {
     const nodo = ultimoNodoAsistente(spec);
     const canvas = await leerCanvas(spec, nodo);
     const archivos = await leerArchivos(spec, nodo, vence);
-    const mensaje = textoDelAsistente(spec, nodo);
-    const base = canvas ? `${mensaje}\n\n${canvas.texto}` : mensaje;
+    const mensaje = nodo ? leerRespuesta(spec, nodo) : { texto: "", markdown: null };
     const falla = spec.fallaDeCarga ? nodo?.querySelector(spec.fallaDeCarga) : null;
     return {
         error: falla ? `page-failure:${(falla.innerText ?? "").trim()}` : nodo ? null : "answer-not-found",
-        text: base,
+        text: canvas ? `${mensaje.texto}\n\n${canvas.texto}` : mensaje.texto,
+        markdown: canvas ? [mensaje.markdown, canvas.markdown].filter(Boolean).join("\n\n") : mensaje.markdown,
         archivos: archivos ? { leidos: archivos.leidos, total: archivos.total, partes: archivos.partes } : null,
         userText: leerMensajeUsuario(spec, nodo),
         ultimoUserText: leerUltimoMensajeUsuario(spec),
@@ -571,7 +581,7 @@ function inputArchivo(spec) {
     window.__chatcog = {
         version: 1,
         // Lo que usan enviar.js, leer-todos.js y binarios.js.
-        funciones: { siSigue, buscar, buscarTodos, dormir, leerCompositor, cuentas, leer, leerMensajeUsuario, textoDelAsistente, codigoSvg },
+        funciones: { siSigue, buscar, buscarTodos, dormir, leerCompositor, cuentas, leer, leerMensajeUsuario, leerRespuesta, codigoSvg },
         pedir(json) {
             let p;
             try {

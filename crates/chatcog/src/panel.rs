@@ -18,6 +18,8 @@ use crate::json::{self, Value};
 use crate::reply::{Reply, ReplySender, channel, dentro_de, sleep};
 use crate::{Text, only_adds_spaces, windows};
 
+/// La respuesta como Markdown; va con pagina.js y con el lector del informe.
+const MARKDOWN_JS: &str = include_str!("../page/markdown.js");
 /// El script de página: escribe, lee y dice cómo va.
 const PAGINA_JS: &str = include_str!("../page/pagina.js");
 /// El envío, aparte de pagina.js.
@@ -85,7 +87,7 @@ pub(crate) const OPERACIONES: [&str; 7] = [
 ];
 
 /// El lector del informe en un iframe, aparte de pagina.js.
-const LECTOR_INFORME: &str = "(sel) => { const docs = [document]; for (const f of document.querySelectorAll('iframe')) { try { if (f.contentDocument) docs.push(f.contentDocument); } catch (e) {} } for (const d of docs) { const el = Array.from(d.querySelectorAll(sel)).pop(); if (!el) continue; const c = el.cloneNode(true); c.querySelectorAll('style, script').forEach((n) => n.remove()); const t = c.textContent || ''; if (t.trim().length > 0) return { texto: t, html: el.outerHTML }; } return null; }";
+const LECTOR_INFORME: &str = "(sel) => { const docs = [document]; for (const f of document.querySelectorAll('iframe')) { try { if (f.contentDocument) docs.push(f.contentDocument); } catch (e) {} } for (const d of docs) { const el = Array.from(d.querySelectorAll(sel)).pop(); if (!el) continue; const c = el.cloneNode(true); c.querySelectorAll('style, script').forEach((n) => n.remove()); const t = c.textContent || ''; if (t.trim().length > 0) return { texto: t, markdown: window.__chatcogMarkdown(c), html: el.outerHTML }; } return null; }";
 
 /// How the page seems to have finished an answer. It can be wrong: a page may stop showing that it writes, or stay still,
 /// in the middle of an answer. The person decides when it is the end.
@@ -625,6 +627,9 @@ pub struct Panel {
 pub struct Reading {
     /// The answer, as text.
     pub text: Text,
+    /// The same answer as `text`, as Markdown: headings, lists, links with their address, tables, code with its language,
+    /// quotes, bold and italic, and `<sup>` and `<sub>`. None if there is no answer. The files stay in `files`.
+    pub markdown: Option<Text>,
     /// The answer, as the page's own HTML.
     pub html: Option<Text>,
     /// The sources the page shows apart from the answer: title and address.
@@ -1007,7 +1012,7 @@ impl Panel {
             self.ejecutar_o(js, resta.min(SCRIPT_TIMEOUT), vencida.clone())
         };
         while ejecutar("typeof window.__chatcog").await? != "\"object\"" {
-            let r = ejecutar(&format!("{PAGINA_JS}\n;'ok'")).await?;
+            let r = ejecutar(&format!("{MARKDOWN_JS}\n{PAGINA_JS}\n;'ok'")).await?;
             // Vacío: el documento se estaba reemplazando (carga en curso). Se inyecta de nuevo, no se repite el pedido.
             if r.is_empty() && Instant::now() < limite {
                 let _ = sleep(Duration::from_millis(100)).await;
@@ -1621,6 +1626,7 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
         };
         let mut l = Reading {
             text: t("text").unwrap_or_default(),
+            markdown: t("markdown"),
             generating: bool_de(campo(&j, "generating")),
             completion_kind: texto_de(campo(&j, "completionKind")),
             quiescence_ms: entero_de(campo(&j, "quiescenceMs")),
@@ -1660,12 +1666,16 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
         }
         match self.leer_informe_en_iframe(spec).await {
             Err(e) => con_fallo(e),
-            Ok(Some((texto, html))) if !en_blanco(&texto) => {
-                l.text = if en_blanco(&l.text) {
-                    texto
-                } else {
-                    unir(&[&l.text, &Text::from("\n\n"), &texto])
+            Ok(Some((texto, markdown, html))) if !en_blanco(&texto) => {
+                let tras = |antes: &Text, informe: Text| {
+                    if en_blanco(antes) {
+                        informe
+                    } else {
+                        unir(&[antes, &Text::from("\n\n"), &informe])
+                    }
                 };
+                l.text = tras(&l.text, texto);
+                l.markdown = Some(tras(&l.markdown.take().unwrap_or_default(), markdown));
                 let antes = l.html.take().unwrap_or_default();
                 l.html = Some(unir(&[&antes, &Text::from("\n"), &html]));
                 l
@@ -1685,7 +1695,10 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
 
     /// El lector corre en el último iframe vivo cuya URL
     /// contiene frameUrl, también de otro origen. Solo lee. None si la spec no lo pide o no hay ese iframe.
-    async fn leer_informe_en_iframe(&self, spec: &Spec) -> Result<Option<(Text, Text)>, Error> {
+    async fn leer_informe_en_iframe(
+        &self,
+        spec: &Spec,
+    ) -> Result<Option<(Text, Text, Text)>, Error> {
         let Some(cfg) = campo(&spec.valor, "informeEnIframe") else {
             return Ok(None);
         };
@@ -1694,7 +1707,7 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
             Some(Value::Text(t)) => t.clone(),
             _ => Text::default(),
         };
-        let mut js = format!("JSON.stringify(({LECTOR_INFORME})(").into_bytes();
+        let mut js = format!("{MARKDOWN_JS}\nJSON.stringify(({LECTOR_INFORME})(").into_bytes();
         json::escape(&contenido, &mut js);
         js.extend_from_slice(b"))");
         let Some(r) =
@@ -1720,7 +1733,7 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
             Some(Value::Text(t)) => t.clone(),
             _ => Text::default(),
         };
-        Ok((v != Value::Null).then(|| (t("texto"), t("html"))))
+        Ok((v != Value::Null).then(|| (t("texto"), t("markdown"), t("html"))))
     }
 
     fn vista(&self) -> webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2 {
