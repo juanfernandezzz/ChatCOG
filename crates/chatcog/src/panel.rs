@@ -6,6 +6,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use wry::dpi::{LogicalPosition, LogicalSize};
@@ -263,12 +264,14 @@ pub(crate) struct Comun {
     descargas: Rc<RefCell<Descargas>>,
 }
 
+/// El número de la próxima descarga, uno para todos los paneles: dos con el mismo perfil comparten prefijo y carpeta.
+static SIGUIENTE_DESCARGA: AtomicU64 = AtomicU64::new(1);
+
 /// Las descargas de una captura de binarios del panel. Fuera de una captura, sin carpeta.
 #[derive(Default)]
 pub(crate) struct Descargas {
     pub(crate) carpeta: Option<PathBuf>,
     prefijo: String,
-    siguiente: u32,
     /// El candidato que espera su descarga. En una captura, sin candidato que espere, toda descarga se
     /// cancela: así una tardía nunca pasa al siguiente.
     espera: Option<usize>,
@@ -321,14 +324,15 @@ pub(crate) fn al_empezar_descarga(d: &mut Descargas, sugerida: &Path) -> AlEmpez
     let Some(candidato) = d.espera else {
         return AlEmpezar::Cancelar;
     };
-    d.siguiente += 1;
-    // Con el pid: un temporal huérfano de otra ejecución nunca tiene el mismo nombre.
-    let nueva = carpeta.join(format!(
-        "{}-{}-{}.parcial",
-        d.prefijo,
-        std::process::id(),
-        d.siguiente
-    ));
+    // Con el pid, que distingue a dos programas a la vez. Un huérfano de otra ejecución puede repetirlo: un nombre que
+    // ya existe se salta, porque WebView2 escribiría encima.
+    let nueva = loop {
+        let n = SIGUIENTE_DESCARGA.fetch_add(1, Ordering::Relaxed);
+        let ruta = carpeta.join(format!("{}-{}-{n}.parcial", d.prefijo, std::process::id()));
+        if !ruta.exists() {
+            break ruta;
+        }
+    };
     let nombre = sugerida
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -1796,10 +1800,12 @@ mod pruebas {
         d.espera = Some(2);
         let malo = PathBuf::from(r"C:\Users\x\Downloads\..\..\malo.exe");
         let ruta = guardar(al_empezar_descarga(&mut d, &malo));
-        assert_eq!(
-            ruta,
-            parcial.join(format!("grok-{}-1.parcial", std::process::id()))
-        );
+        assert_eq!(ruta.parent(), Some(parcial.as_path()));
+        let propio = format!("grok-{}-", std::process::id());
+        assert!(ruta.file_name().is_some_and(|n| {
+            n.to_str()
+                .is_some_and(|n| n.starts_with(&propio) && n.ends_with(".parcial"))
+        }));
         assert_eq!(d.hechas[0].nombre, "malo.exe");
         // Las dos descargas de un mismo clic son del candidato que esperaba.
         let otra = guardar(al_empezar_descarga(&mut d, &original));
@@ -1821,6 +1827,37 @@ mod pruebas {
         assert_eq!((d.hechas[2].terminada, canceladas.get()), (Some(false), 1));
         assert!(d.cancelar_en_curso(None).is_empty());
         assert_eq!(canceladas.get(), 1);
+    }
+
+    #[test]
+    fn dos_paneles_nunca_eligen_el_mismo_archivo_ni_uno_que_ya_existe() {
+        // El mismo perfil y la misma carpeta: WebView2 escribe encima de un archivo que ya existe.
+        let carpeta = std::env::temp_dir().join(format!("chatcog-nombres-{}", std::process::id()));
+        std::fs::create_dir_all(&carpeta).unwrap();
+        let nombre = |d: &mut Descargas| match al_empezar_descarga(d, Path::new("x.pdf")) {
+            AlEmpezar::Guardar(r) => r,
+            otro => panic!("{otro:?}"),
+        };
+        let panel = || Descargas {
+            carpeta: Some(carpeta.clone()),
+            prefijo: "main".into(),
+            espera: Some(0),
+            ..Default::default()
+        };
+        let (mut a, mut b) = (panel(), panel());
+        let primero = nombre(&mut a);
+        assert_ne!(primero, nombre(&mut b));
+        // Los nombres que siguen ya están en la carpeta.
+        let n: u64 = primero
+            .file_stem()
+            .and_then(|n| n.to_str()?.rsplit('-').next()?.parse().ok())
+            .unwrap();
+        for i in n..n + 50 {
+            let ocupado = format!("main-{}-{i}.parcial", std::process::id());
+            std::fs::write(carpeta.join(ocupado), "de otra IA").unwrap();
+        }
+        assert!(!nombre(&mut a).exists());
+        std::fs::remove_dir_all(&carpeta).unwrap();
     }
 
     /// La regla de invocaciones de skill de pagina.js y de enviar.js es la misma, y la misma
