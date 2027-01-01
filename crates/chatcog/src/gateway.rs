@@ -16,7 +16,7 @@ use crate::json::Value;
 use crate::panel::{
     AnswerFile, Browser, ErrorEnvio, PageState, Panel, PasteError, Pasted, Reading, Spec,
 };
-use crate::reply::{dentro_de, sleep};
+use crate::reply::sleep;
 use crate::{Text, specs};
 
 /// Tres lecturas vacías seguidas: un editor puede restaurar un borrador propio después de navegar.
@@ -168,6 +168,31 @@ async fn con_limite<T>(espera: Duration, f: impl Future<Output = T>) -> Option<T
     .await
 }
 
+/// Mira una y otra vez, hasta `espera` en total, si la página muestra su compositor.
+async fn aparece(
+    espera: Duration,
+    mirar: impl AsyncFn() -> Result<bool, Error>,
+) -> Result<bool, Error> {
+    let contesto = Cell::new(false);
+    let insistir = async {
+        while !mirar().await? {
+            contesto.set(true);
+            sleep(ENTRE_COMPOSITORES).await?;
+        }
+        Ok(true)
+    };
+    con_limite(espera, insistir).await.unwrap_or_else(|| {
+        // Una página que no contestó no dice que no haya sesión.
+        contesto
+            .get()
+            .then_some(false)
+            .ok_or(Error::OperationTimeout {
+                operation: "leerCompositor".into(),
+                wait: espera,
+            })
+    })
+}
+
 /// Pulsa el botón que abre un chat nuevo en cuanto aparece. La página tampoco lo pulsa después de `limite`.
 async fn pulsar_chat_nuevo(panel: &Panel, spec: &Spec, limite: Instant) {
     for _ in 0..INTENTOS_BOTON {
@@ -308,19 +333,14 @@ impl Gateway {
         panel.chat_vacio(&spec).await
     }
 
-    /// Whether the page shows its composer, giving it up to `wait` to appear.
+    /// Whether the page shows its composer, giving it up to `wait` to appear. A page that does not answer in that time
+    /// is an error, because it does not say whether there is a session.
     pub async fn signed_in(&self, id: &str, wait: Duration) -> Result<bool, Error> {
         let (panel, spec) = self.abierto(id)?;
-        let limite = dentro_de(wait);
-        loop {
-            if panel.leer_compositor(&spec).await?.is_some() {
-                return Ok(true);
-            }
-            if Instant::now() > limite {
-                return Ok(false);
-            }
-            sleep(ENTRE_COMPOSITORES).await?;
-        }
+        aparece(wait, async || {
+            Ok(panel.leer_compositor(&spec).await?.is_some())
+        })
+        .await
     }
 
     /// Erases what the site of this page stored, session included, and opens the page again.
@@ -653,6 +673,30 @@ mod tests {
         let desde = Instant::now();
         assert_eq!(correr(con_limite(ESPERA_CHAT_NUEVO, async { 7 })), Some(7));
         assert!(desde.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn mirar_el_compositor_no_se_pasa_de_la_espera() {
+        let espera = Duration::from_millis(100);
+        // Una página trabada: la primera lectura tarda mucho más que la espera.
+        let desde = Instant::now();
+        let r = correr(aparece(espera, async || {
+            sleep(Duration::from_secs(2)).await?;
+            Ok(true)
+        }));
+        let tardo = desde.elapsed();
+        assert!(tardo < Duration::from_secs(1), "{tardo:?}");
+        // No contestó: no se sabe si la sesión está abierta.
+        let vencida = Error::OperationTimeout {
+            operation: "leerCompositor".into(),
+            wait: espera,
+        };
+        assert_eq!(r, Err(vencida));
+        // Contestó que no lo muestra, y sigue sin mostrarlo.
+        assert_eq!(correr(aparece(espera, async || Ok(false))), Ok(false));
+        assert_eq!(correr(aparece(espera, async || Ok(true))), Ok(true));
+        // Sin espera se mira una vez, como siempre, si la página contesta enseguida.
+        assert_eq!(correr(aparece(Duration::ZERO, async || Ok(true))), Ok(true));
     }
 
     #[test]
