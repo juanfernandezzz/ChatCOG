@@ -1847,12 +1847,13 @@ mod pruebas {
         }
         for codigo in ["send-without-page-script", "expired"] {
             assert!(sin_hacer(true, codigo), "{codigo}");
-            // La lista es la de enviar.js, y lo que sale después de pulsar no la usa.
+            // La lista es la de enviar.js y siSigue, y lo que sale después de pulsar no la usa.
             let (antes, despues) = ENVIAR_JS
                 .split_once("// Salió si")
                 .expect("la comprobación");
-            assert!(antes.contains(&format!("new Error(\"{codigo}\")")));
-            assert!(!despues[..despues.find("const pedidos").unwrap()].contains("Error("));
+            assert!((PAGINA_JS.to_owned() + antes).contains(&format!("new Error(\"{codigo}\")")));
+            let despues = &despues[..despues.find("const pedidos").unwrap()];
+            assert!(!despues.contains("Error(") && !despues.contains("siSigue"));
         }
         // Sin respuesta, con una que no se entiende o con una falla de la página, no se sabe.
         for codigo in ["", "undefined", "ok", "expired", "send-without-page-script"] {

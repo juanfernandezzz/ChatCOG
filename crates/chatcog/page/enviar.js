@@ -19,13 +19,9 @@
     };
     const desactivado = (b) => b.disabled === true || b.getAttribute("aria-disabled") === "true";
     async function enviar(spec, texto, previos, vence) {
-        const siSigue = () => {
-            if (vence && Date.now() >= vence)
-                throw new Error("expired");
-        };
         if (!w.__chatcog?.funciones)
             throw new Error("send-without-page-script");
-        const { buscar, buscarTodos, dormir, leerCompositor, cuentas } = w.__chatcog.funciones;
+        const { siSigue, buscar, buscarTodos, dormir, leerCompositor, cuentas } = w.__chatcog.funciones;
         const actual = leerCompositor(spec);
         if (actual === null || normal(actual) === "")
             return { estado: "compositor-vacio" };
@@ -39,7 +35,7 @@
         const previo = spec.antesDeEnviar;
         const despertar = previo?.selector ? buscar(previo.selector) : null;
         if (despertar) {
-            siSigue();
+            siSigue(vence);
             despertar.click();
             await dormir(Math.min(previo.esperaMs ?? 0, 5000));
             const tras = leerCompositor(spec) ?? "";
@@ -52,7 +48,7 @@
             const c = buscar(spec.composer.selector);
             if (!c)
                 return { estado: "compositor-vacio" };
-            siSigue();
+            siSigue(vence);
             c.focus();
             const tecla = spec.submit.key ?? "Enter";
             const codigo = tecla === "Enter" ? 13 : 0;
@@ -74,7 +70,7 @@
             const ahora = leerCompositor(spec) ?? "";
             if (normal(ahora) !== normal(texto) && normal(sinSkill(ahora)) !== normal(texto))
                 return { estado: "compositor-distinto" };
-            siSigue();
+            siSigue(vence);
             boton.click();
         }
         // Salió si el compositor quedó vacío o apareció el mensaje enviado. Nunca se pulsa de nuevo.

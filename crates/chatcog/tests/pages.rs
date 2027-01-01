@@ -174,7 +174,6 @@ fn every_selector_of_the_descriptions_is_valid() {
                 try { document.querySelector(valor); } catch { malos.push([id, clave, valor]); }
             }
         };
-        mirar("", "", SPECS);
         for (const [id, s] of Object.entries(SPECS)) mirar(id, "", s);
         return [vistos > 60, malos];"#,
     );
@@ -244,37 +243,67 @@ fn reading_the_files_of_kimi_twice_gives_the_same() {
     );
 }
 
-#[test]
-fn a_viewer_that_keeps_its_document_is_read_twice_too() {
-    // El visor cambia el texto en el mismo documento, 200 ms después del clic, y no hace nada si ya lo muestra.
-    let html = |tarjetas: &str| {
-        format!(
-            r#"<div class="chat-content-item chat-content-item-assistant">{tarjetas}</div>
-<iframe src="kimink/vacio"></iframe>
+/// Un visor que cambia el texto en el mismo documento, 200 ms después del clic, y no hace nada si ya lo muestra.
+fn visor_fijo(tarjetas: &str) -> String {
+    format!(
+        r#"<div class="chat-content-item chat-content-item-assistant">{tarjetas}</div>
+<iframe srcdoc='<div class="kme-editor-content"></div>'></iframe>
 <script>
 document.querySelectorAll(".preview-card").forEach((t) => t.addEventListener("click", () => setTimeout(() => {{
     document.querySelector("iframe").contentDocument.querySelector(".kme-editor-content").textContent = "texto de " + t.textContent;
 }}, 200)));
 </script>"#
-        )
-    };
-    let caso = format!(
-        r#"const f = document.querySelector("iframe"); f.src = "about:blank"; await pausa(100);
-        f.contentDocument.body.innerHTML = '<div class="kme-editor-content"></div>'; f.className = "vista"; f.name = "kimink/embed";
-        SPECS.kimi.archivos.iframe = "iframe"; {DOS_LECTURAS}"#
-    );
-    let tarjeta = |n: &str| {
-        format!(
-            r#"<div class="preview-card card-hover-animate"><span class="title">{n}</span></div>"#
-        )
-    };
+    )
+}
+
+fn tarjeta(n: &str) -> String {
+    format!(r#"<div class="preview-card card-hover-animate"><span class="title">{n}</span></div>"#)
+}
+
+#[test]
+fn a_viewer_that_keeps_its_document_is_read_twice_too() {
+    let caso = format!(r#"SPECS.kimi.archivos.iframe = "iframe"; {DOS_LECTURAS}"#);
     assert_eq!(
-        en_pagina(&html(&(tarjeta("a") + &tarjeta("b"))), PAGINA, &caso),
+        en_pagina(&visor_fijo(&(tarjeta("a") + &tarjeta("b"))), PAGINA, &caso),
         r#"[["a: texto de a","b: texto de b"],["a: texto de a","b: texto de b"],true]"#
     );
     assert_eq!(
-        en_pagina(&html(&tarjeta("a")), PAGINA, &caso),
+        en_pagina(&visor_fijo(&tarjeta("a")), PAGINA, &caso),
         r#"[["a: texto de a"],["a: texto de a"],true]"#
+    );
+}
+
+#[test]
+fn a_file_that_was_already_open_is_read() {
+    // Lo que la persona ya tenía abierto, y una tarjeta que la página dibujó de nuevo: el clic no cambia nada.
+    let abierta = format!(
+        r#"SPECS.kimi.archivos.iframe = "iframe"; document.querySelector(".preview-card").click(); await pausa(300);
+        {partes} const r = [await partes()];
+        const t = document.querySelector(".preview-card"); t.replaceWith(t.cloneNode(true));
+        r.push(await partes()); return r;"#,
+        partes = DOS_LECTURAS.lines().nth(1).unwrap()
+    );
+    assert_eq!(
+        en_pagina(&visor_fijo(&tarjeta("a")), PAGINA, &abierta),
+        r#"[["a: texto de a"],["a: texto de a"]]"#
+    );
+}
+
+#[test]
+fn a_card_that_opens_nothing_does_not_give_the_file_of_another() {
+    // Una tarjeta que no abre nada no trae lo de la otra.
+    let muda = tarjeta("b").replace("preview-card ", "preview-card muda ");
+    let sin_abrir = visor_fijo(&(tarjeta("a") + &muda)).replace(
+        r#"querySelectorAll(".preview-card")"#,
+        r#"querySelectorAll(".preview-card:not(.muda)")"#,
+    );
+    let una = format!(
+        r#"SPECS.kimi.archivos.iframe = "iframe"; {} return await partes();"#,
+        DOS_LECTURAS.lines().nth(1).unwrap()
+    );
+    assert_eq!(
+        en_pagina(&sin_abrir, PAGINA, &una),
+        r#"["a: texto de a","b: null"]"#
     );
 }
 

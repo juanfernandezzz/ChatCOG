@@ -319,14 +319,19 @@ async function leerArchivos(spec, nodo, vence) {
     for (const t of tarjetas) {
         siSigue(vence);
         const titulo = (t.querySelector(a.titulo)?.textContent ?? "").trim();
-        // Lo que el visor mostraba antes del clic es de otro archivo, salvo que otro documento traiga lo mismo.
+        // Lo que el visor mostraba antes del clic es de otro archivo, salvo que otro documento traiga lo mismo. Si nadie sabe
+        // de cuál es, porque lo abrió la persona o la página dibujó de nuevo la tarjeta, es de este cuando 5 s después del
+        // clic sigue ahí.
         const previo = contenido();
         const documento = previo?.ownerDocument;
         const anterior = previo ? texto(previo) : "";
         const yaEsta = visor.tarjeta === t && visor.texto === anterior;
-        const llego = (el) => el && texto(el).length > 0 && (yaEsta || texto(el) !== anterior || el.ownerDocument !== documento);
+        const deOtra = !yaEsta && visor.texto === anterior && visor.tarjeta?.isConnected;
+        const desde = Date.now();
+        const llego = (el) => el && texto(el).length > 0 && (yaEsta || texto(el) !== anterior || el.ownerDocument !== documento
+            || (!deOtra && Date.now() - desde >= 5000));
         t.click();
-        const hasta = Date.now() + 15000;
+        const hasta = desde + 15000;
         let el = contenido();
         while (!llego(el) && Date.now() < hasta) {
             await dormir(200);
@@ -555,7 +560,7 @@ function inputArchivo(spec) {
     window.__chatcog = {
         version: 1,
         // Lo que usan enviar.js, leer-todos.js y binarios.js.
-        funciones: { buscar, buscarTodos, dormir, leerCompositor, cuentas, leer, leerMensajeUsuario, textoDelAsistente, codigoSvg },
+        funciones: { siSigue, buscar, buscarTodos, dormir, leerCompositor, cuentas, leer, leerMensajeUsuario, textoDelAsistente, codigoSvg },
         pedir(json) {
             let p;
             try {
