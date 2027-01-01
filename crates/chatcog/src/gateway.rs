@@ -229,7 +229,8 @@ impl Gateway {
             .ok_or(Error::PanelClosed)
     }
 
-    /// Creates the panel of an id and starts loading its page; the future ends when it has loaded.
+    /// Creates the panel of an id and starts loading its page; the future ends when it has loaded, with the errors of
+    /// `Panel::navigate`.
     /// Opening an id again replaces its panel and keeps what was pasted and whether it was sent.
     pub fn open<W: HasWindowHandle>(
         &self,

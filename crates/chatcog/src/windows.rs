@@ -41,8 +41,9 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_PERMISSION_KIND,
     COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
     COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
-    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED, ICoreWebView2_3, ICoreWebView2_4,
-    ICoreWebView2_13, ICoreWebView2Frame2, ICoreWebView2PermissionRequestedEventArgs3,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED, COREWEBVIEW2_WEB_ERROR_STATUS,
+    ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_13, ICoreWebView2Frame2,
+    ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2PermissionRequestedEventArgs3,
     ICoreWebView2Profile2,
 };
 use webview2_com::{
@@ -110,7 +111,24 @@ pub(crate) fn seguir_navegaciones(
         unsafe { args.NavigationId(&mut id)? };
         let avisar = n.borrow_mut().termino(id);
         if let Some(e) = avisar {
-            e.send(());
+            // Si algo de esto no se puede leer, la carga cuenta como buena.
+            let (mut exito, mut causa) = (BOOL(1), COREWEBVIEW2_WEB_ERROR_STATUS::default());
+            let http = args
+                .cast::<ICoreWebView2NavigationCompletedEventArgs2>()
+                .and_then(|a| {
+                    let mut http = 0;
+                    // SAFETY: args es válido mientras dura el evento y los punteros son variables locales.
+                    unsafe {
+                        args.IsSuccess(&mut exito)?;
+                        args.WebErrorStatus(&mut causa)?;
+                        a.HttpStatusCode(&mut http)?;
+                    }
+                    Ok(http)
+                });
+            match crate::panel::fallo_de_carga(exito.as_bool(), causa.0, http.ok()) {
+                Some(error) => e.fail(error),
+                None => e.send(()),
+            }
         }
         Ok(())
     }));

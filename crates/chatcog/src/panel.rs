@@ -574,6 +574,17 @@ impl Navegaciones {
     }
 }
 
+/// El error de una carga que no trajo la página. `causa` es el WebErrorStatus de WebView2, y `http`, el código de la
+/// respuesta: 0 si no hubo ninguna, None si esta versión no lo dice.
+pub(crate) fn fallo_de_carga(exito: bool, causa: i32, http: Option<i32>) -> Option<Error> {
+    // WebView2 también da sin éxito una página que llegó con un error HTTP, y lo detenido o cancelado (9 y 14) o que
+    // pide credenciales (17 y 18).
+    let grave = !exito && http == Some(0) && ![9, 14, 17, 18].contains(&causa);
+    grave.then(|| Error::Page {
+        message: format!("load-failed:{causa}"),
+    })
+}
+
 /// Un envío que falló. `tras_el_pedido`: el pedido ya salió hacia la página, así que el clic pudo ocurrir; antes
 /// del pedido (panel sin abrir, guarda de pruebas, script que no cargó) se sabe que no se pulsó nada.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -741,7 +752,8 @@ impl Panel {
             .map_err(Error::system)
     }
 
-    /// Opens an `https:` address or `about:blank`; it starts at once and the future ends when the page loaded.
+    /// Opens an `https:` address or `about:blank`; it starts at once and the future ends when the page loaded. If no page
+    /// came, the error is `Error::Page` with the message `load-failed:N`, where N is the WebErrorStatus of WebView2.
     // Un cierre de sesión se bloquea antes de navegar: WebView2 cuenta Navigate como iniciada por la persona.
     pub fn navigate(&self, url: &str) -> impl Future<Output = Result<(), Error>> + use<> {
         let bloqueada = Error::SignOutBlocked { url: url.into() };
@@ -780,7 +792,8 @@ impl Panel {
         }
     }
 
-    /// Reloads the page and ends when it loaded; it works on a page that does not answer.
+    /// Reloads the page and ends when it loaded, with the same errors as `navigate`; it works on a page that does not
+    /// answer.
     pub fn reload(&self) -> Reply<()> {
         let (enviar, respuesta) = channel();
         self.nav.borrow_mut().esperar(None, enviar);
@@ -1805,6 +1818,27 @@ fn texto_de(v: Option<&Value>) -> Option<String> {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn una_carga_falla_solo_si_no_llego_ninguna_pagina() {
+        // Certificado, servidor inalcanzable, tiempo, conexión cortada, sin red, sin DNS y lo que WebView2 no nombra.
+        for causa in [0, 1, 5, 6, 7, 8, 10, 11, 12, 13, 15, 16] {
+            let esperado = Error::Page {
+                message: format!("load-failed:{causa}"),
+            };
+            assert_eq!(fallo_de_carga(false, causa, Some(0)), Some(esperado));
+        }
+        // Cargó, respondió con un error HTTP que es una página, o la cortó la propia página.
+        assert_eq!(fallo_de_carga(true, 0, Some(200)), None);
+        assert_eq!(fallo_de_carga(false, 0, Some(403)), None);
+        assert_eq!(fallo_de_carga(false, 9, Some(200)), None);
+        // Detenida, cancelada (un cierre de sesión bloqueado) o a la espera de credenciales: no es una falla de la red.
+        for causa in [9, 14, 17, 18] {
+            assert_eq!(fallo_de_carga(false, causa, Some(0)), None, "{causa}");
+        }
+        // Sin el código de la respuesta no se sabe: se da por cargada, como antes.
+        assert_eq!(fallo_de_carga(false, 0, None), None);
+    }
 
     #[test]
     fn solo_lo_que_la_pagina_rechaza_antes_del_boton_no_se_hizo() {

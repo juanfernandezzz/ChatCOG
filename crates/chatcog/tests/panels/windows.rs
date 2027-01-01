@@ -1336,6 +1336,15 @@ async fn perfiles(a: &mut Anotador, b: &Banco, p: &Panel) -> Res {
         "navegar acepta solo https y about:blank",
         &format!("sin negar {abiertas:?}, navegaciones {}", c.navigations()),
     );
+    // Un nombre que no existe: .invalid está reservado para eso.
+    let r = c.navigate("https://chatcog.invalid/").await;
+    let despues = c.navigate("about:blank").await;
+    a.anotar(
+        matches!(&r, Err(Error::Page { message }) if message.starts_with("load-failed:"))
+            && despues == Ok(()),
+        "una página que no carga se informa, y la siguiente abre igual",
+        &format!("{r:?}; {despues:?}"),
+    );
     drop(c);
 
     // La página agrega un espacio después de «(»: el pegado se acepta y, como al enviar se compara con lo que quedó
