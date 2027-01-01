@@ -218,3 +218,62 @@ fn a_message_leaves_only_with_its_text_and_an_enabled_button() {
         r#"["compositor-vacio",true,"compositor-distinto","boton-desactivado","sin-boton","",{"estado":"enviado-pulsado","comprobado":true},"hola"]"#
     );
 }
+
+/// Las partes de dos lecturas seguidas de la misma página, y si la segunda tardó menos de 5 s.
+const DOS_LECTURAS: &str = r#"
+const partes = async () => (await leer(SPECS.kimi)).archivos.partes.map((p) => `${p.titulo}: ${p.texto}`);
+const primera = await partes();
+const reloj = performance.now();
+return [primera, await partes(), performance.now() - reloj < 5000];"#;
+
+#[test]
+fn reading_the_files_of_kimi_twice_gives_the_same() {
+    let uno = "uno.md: CONTENIDO DEL ARCHIVO 1: texto del archivo número 1.";
+    let dos = "dos.md: CONTENIDO DEL ARCHIVO 2: texto del archivo número 2.";
+    let kimi = pagina("kimi.html");
+    assert_eq!(
+        en_pagina(&kimi, PAGINA, DOS_LECTURAS),
+        format!(r#"[["{uno}","{dos}"],["{uno}","{dos}"],true]"#)
+    );
+    // Con un solo archivo, el visor ya muestra el que se pide.
+    let solo =
+        r#"<div class="preview-card card-hover-animate"><span class="title">dos.md</span></div>"#;
+    assert_eq!(
+        en_pagina(&kimi.replace(solo, ""), PAGINA, DOS_LECTURAS),
+        format!(r#"[["{uno}"],["{uno}"],true]"#)
+    );
+}
+
+#[test]
+fn a_viewer_that_keeps_its_document_is_read_twice_too() {
+    // El visor cambia el texto en el mismo documento, 200 ms después del clic, y no hace nada si ya lo muestra.
+    let html = |tarjetas: &str| {
+        format!(
+            r#"<div class="chat-content-item chat-content-item-assistant">{tarjetas}</div>
+<iframe src="kimink/vacio"></iframe>
+<script>
+document.querySelectorAll(".preview-card").forEach((t) => t.addEventListener("click", () => setTimeout(() => {{
+    document.querySelector("iframe").contentDocument.querySelector(".kme-editor-content").textContent = "texto de " + t.textContent;
+}}, 200)));
+</script>"#
+        )
+    };
+    let caso = format!(
+        r#"const f = document.querySelector("iframe"); f.src = "about:blank"; await pausa(100);
+        f.contentDocument.body.innerHTML = '<div class="kme-editor-content"></div>'; f.className = "vista"; f.name = "kimink/embed";
+        SPECS.kimi.archivos.iframe = "iframe"; {DOS_LECTURAS}"#
+    );
+    let tarjeta = |n: &str| {
+        format!(
+            r#"<div class="preview-card card-hover-animate"><span class="title">{n}</span></div>"#
+        )
+    };
+    assert_eq!(
+        en_pagina(&html(&(tarjeta("a") + &tarjeta("b"))), PAGINA, &caso),
+        r#"[["a: texto de a","b: texto de b"],["a: texto de a","b: texto de b"],true]"#
+    );
+    assert_eq!(
+        en_pagina(&html(&tarjeta("a")), PAGINA, &caso),
+        r#"[["a: texto de a"],["a: texto de a"],true]"#
+    );
+}

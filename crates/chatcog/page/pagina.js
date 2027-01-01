@@ -280,6 +280,8 @@ async function leerCanvas(spec, nodo) {
             buscar(c.cerrar)?.click();
     }
 }
+// La última tarjeta que leerArchivos abrió y lo que mostró: si el visor sigue igual, ya es su contenido.
+const visor = { tarjeta: null, texto: "" };
 async function leerArchivos(spec, nodo) {
     const a = spec.archivos;
     if (!a || !nodo)
@@ -298,20 +300,25 @@ async function leerArchivos(spec, nodo) {
     const texto = (el) => (el.innerText ?? el.textContent ?? "").trim();
     const partes = [];
     const htmls = [];
-    let anterior = "";
     let leidos = 0;
     for (const t of tarjetas) {
         const titulo = (t.querySelector(a.titulo)?.textContent ?? "").trim();
+        // Lo que el visor mostraba antes del clic es de otro archivo, salvo que otro documento traiga lo mismo.
+        const previo = contenido();
+        const documento = previo?.ownerDocument;
+        const anterior = previo ? texto(previo) : "";
+        const yaEsta = visor.tarjeta === t && visor.texto === anterior;
+        const llego = (el) => el && texto(el).length > 0 && (yaEsta || texto(el) !== anterior || el.ownerDocument !== documento);
         t.click();
         const hasta = Date.now() + 15000;
         let el = contenido();
-        while ((!el || texto(el).length === 0 || texto(el) === anterior) && Date.now() < hasta) {
+        while (!llego(el) && Date.now() < hasta) {
             await dormir(200);
             el = contenido();
         }
-        if (el && texto(el).length > 0 && texto(el) !== anterior) {
-            anterior = texto(el);
-            partes.push({ titulo, texto: anterior });
+        if (llego(el)) {
+            Object.assign(visor, { tarjeta: t, texto: texto(el) });
+            partes.push({ titulo, texto: visor.texto });
             htmls.push(el.outerHTML);
             leidos++;
         }

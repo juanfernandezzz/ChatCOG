@@ -869,7 +869,6 @@ async fn lectura(a: &mut Anotador, b: &Banco) -> Res {
     b.web.close("prueba-l1");
     // kimi: exclude sobre una copia, html crudo sin recortes, y los dos archivos leídos de su iframe.
     b.abrir("prueba-l2", "kimi.html", &spec("kimi")?).await?;
-    // Una sola lectura: en la segunda, el iframe abierto todavía muestra el archivo 2 al pedir el 1.
     let l = b.leer("prueba-l2").await;
     let (texto, html) = (t(&l), txt(l.html.as_ref()));
     a.anotar(
@@ -891,6 +890,13 @@ async fn lectura(a: &mut Anotador, b: &Banco) -> Res {
             && l.files[1].0 == "dos.md",
         "archivos de kimi",
         &format!("{:?}", l.files),
+    );
+    // En la segunda lectura, el iframe abierto todavía muestra el archivo 2 al pedir el 1.
+    let otra = b.leer("prueba-l2").await;
+    a.anotar(
+        otra.files == l.files,
+        "archivos de kimi leídos dos veces",
+        &format!("{:?}", otra.files),
     );
     b.web.close("prueba-l2");
     // mistral: el mensaje y después el canvas; el html guarda los dos, el canvas queda cerrado, y el modelo.
