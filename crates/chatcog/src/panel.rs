@@ -15,7 +15,7 @@ use wry::{Rect, WebContext, WebView, WebViewBuilder};
 
 use crate::error::Error;
 use crate::json::{self, Value};
-use crate::reply::{Reply, ReplySender, channel, sleep};
+use crate::reply::{Reply, ReplySender, channel, dentro_de, sleep};
 use crate::{Text, only_adds_spaces, windows};
 
 /// El script de página: escribe, lee y dice cómo va.
@@ -1000,7 +1000,7 @@ impl Panel {
     ) -> Result<Value, Error> {
         // Cada script de adentro corta en lo que le queda a la operación,
         // así una página colgada no estira la espera hasta el techo de 90 s de cada ejecutar.
-        let limite = Instant::now() + espera;
+        let limite = dentro_de(espera);
         let vencida = Error::OperationTimeout {
             operation: op.into(),
             wait: espera,

@@ -16,7 +16,7 @@ use crate::json::Value;
 use crate::panel::{
     AnswerFile, Browser, ErrorEnvio, PageState, Panel, PasteError, Pasted, Reading, Spec,
 };
-use crate::reply::sleep;
+use crate::reply::{dentro_de, sleep};
 use crate::{Text, specs};
 
 /// Tres lecturas vacías seguidas: un editor puede restaurar un borrador propio después de navegar.
@@ -311,7 +311,7 @@ impl Gateway {
     /// Whether the page shows its composer, giving it up to `wait` to appear.
     pub async fn signed_in(&self, id: &str, wait: Duration) -> Result<bool, Error> {
         let (panel, spec) = self.abierto(id)?;
-        let limite = Instant::now() + wait;
+        let limite = dentro_de(wait);
         loop {
             if panel.leer_compositor(&spec).await?.is_some() {
                 return Ok(true);
