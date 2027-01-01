@@ -6,7 +6,8 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -14,9 +15,12 @@ use wry::{Rect, WebContext, WebView, WebViewBuilder};
 
 use crate::error::Error;
 use crate::json::{self, Value};
-use crate::reply::{Reply, ReplySender, channel, sleep};
+use crate::marca::{sin_marca, sin_marca_del_mensaje};
+use crate::reply::{Reply, ReplySender, channel, dentro_de, sleep};
 use crate::{Text, only_adds_spaces, windows};
 
+/// La respuesta como Markdown; va con pagina.js y con el lector del informe.
+const MARKDOWN_JS: &str = include_str!("../page/markdown.js");
 /// El script de página: escribe, lee y dice cómo va.
 const PAGINA_JS: &str = include_str!("../page/pagina.js");
 /// El envío, aparte de pagina.js.
@@ -61,7 +65,7 @@ pub const TEST_HOSTS: [&str; 2] = ["chatcog.test", "chatcog-other.test"];
 
 /// The longest a script may run in a page.
 pub const SCRIPT_TIMEOUT: Duration = Duration::from_secs(90);
-/// La espera de una navegación y, por defecto, de una revisión de pares del script de página.
+/// La espera de una navegación y de leer el compositor.
 const ESPERA: Duration = Duration::from_secs(30);
 /// Los techos: leer 60 s, estado y chat vacío 5 s, diagnóstico 30 s.
 const ESPERA_LEER: Duration = Duration::from_secs(60);
@@ -73,20 +77,20 @@ const ESPERA_SONDA: Duration = Duration::from_secs(2);
 pub const POLL_EVERY: Duration = Duration::from_millis(1500);
 
 /// Las únicas operaciones del script de página que se piden. Ninguna envía.
-pub(crate) const OPERACIONES: [&str; 7] = [
+pub(crate) const OPERACIONES: [&str; 6] = [
     "escribir",
     "leer",
     "leerCompositor",
     "chatVacio",
     "estado",
     "diagnostico",
-    "inputArchivo",
 ];
 
 /// El lector del informe en un iframe, aparte de pagina.js.
-const LECTOR_INFORME: &str = "(sel) => { const docs = [document]; for (const f of document.querySelectorAll('iframe')) { try { if (f.contentDocument) docs.push(f.contentDocument); } catch (e) {} } for (const d of docs) { const el = Array.from(d.querySelectorAll(sel)).pop(); if (!el) continue; const c = el.cloneNode(true); c.querySelectorAll('style, script').forEach((n) => n.remove()); const t = c.textContent || ''; if (t.trim().length > 0) return { texto: t, html: el.outerHTML }; } return null; }";
+const LECTOR_INFORME: &str = "(sel) => { const docs = [document]; for (const f of document.querySelectorAll('iframe')) { try { if (f.contentDocument) docs.push(f.contentDocument); } catch (e) {} } for (const d of docs) { const el = Array.from(d.querySelectorAll(sel)).pop(); if (!el) continue; const c = el.cloneNode(true); c.querySelectorAll('style, script').forEach((n) => n.remove()); const t = c.textContent || ''; if (t.trim().length > 0) return { texto: t, markdown: window.__chatcogMarkdown(c), html: el.outerHTML }; } return null; }";
 
-/// How an answer is known to be finished.
+/// How the page seems to have finished an answer. It can be wrong: a page may stop showing that it writes, or stay still,
+/// in the middle of an answer. The person decides when it is the end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Finish {
     /// The page showed that it was writing and then that it stopped.
@@ -100,7 +104,7 @@ pub enum Finish {
 pub struct PageState {
     /// Whether it is writing an answer; None if it cannot tell.
     pub generating: Option<bool>,
-    /// How the last answer finished; None while it has not.
+    /// How the last answer seems to have finished; None while it does not. See [`Finish`]: it is a sign, not a fact.
     pub finished: Option<Finish>,
     /// The page's zoom, in percent; None if it does not say.
     pub zoom: Option<i64>,
@@ -172,6 +176,12 @@ fn entre_consultas(lleva: Duration) -> Duration {
     (lleva / 20).clamp(Duration::from_millis(20), Duration::from_millis(100))
 }
 
+/// La hora en que vence una espera, en milisegundos de Date.now: la página corre en la misma máquina.
+fn vence_en(limite: Instant) -> u128 {
+    let ahora = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+    (ahora + limite.saturating_duration_since(Instant::now())).as_millis()
+}
+
 /// How the program wants its browser.
 pub struct BrowserOptions {
     /// The browser's own folder: its profiles, sessions and cache.
@@ -230,7 +240,7 @@ impl Browser {
             padre,
             al_fallar: self.al_fallar.borrow().clone(),
             descargas: Rc::new(RefCell::new(Descargas {
-                // Paneles que capturan a la vez comparten la carpeta .parcial de la ronda.
+                // Paneles que capturan a la vez comparten la carpeta .parcial.
                 prefijo: perfil.chars().filter(char::is_ascii_alphanumeric).collect(),
                 ..Default::default()
             })),
@@ -263,12 +273,14 @@ pub(crate) struct Comun {
     descargas: Rc<RefCell<Descargas>>,
 }
 
+/// El número de la próxima descarga, uno para todos los paneles: dos con el mismo perfil comparten prefijo y carpeta.
+static SIGUIENTE_DESCARGA: AtomicU64 = AtomicU64::new(1);
+
 /// Las descargas de una captura de binarios del panel. Fuera de una captura, sin carpeta.
 #[derive(Default)]
 pub(crate) struct Descargas {
     pub(crate) carpeta: Option<PathBuf>,
     prefijo: String,
-    siguiente: u32,
     /// El candidato que espera su descarga. En una captura, sin candidato que espere, toda descarga se
     /// cancela: así una tardía nunca pasa al siguiente.
     espera: Option<usize>,
@@ -321,14 +333,15 @@ pub(crate) fn al_empezar_descarga(d: &mut Descargas, sugerida: &Path) -> AlEmpez
     let Some(candidato) = d.espera else {
         return AlEmpezar::Cancelar;
     };
-    d.siguiente += 1;
-    // Con el pid: un temporal huérfano de otra ejecución nunca tiene el mismo nombre.
-    let nueva = carpeta.join(format!(
-        "{}-{}-{}.parcial",
-        d.prefijo,
-        std::process::id(),
-        d.siguiente
-    ));
+    // Con el pid, que distingue a dos programas a la vez. Un huérfano de otra ejecución puede repetirlo: un nombre que
+    // ya existe se salta, porque WebView2 escribiría encima.
+    let nueva = loop {
+        let n = SIGUIENTE_DESCARGA.fetch_add(1, Ordering::Relaxed);
+        let ruta = carpeta.join(format!("{}-{}-{n}.parcial", d.prefijo, std::process::id()));
+        if !ruta.exists() {
+            break ruta;
+        }
+    };
     let nombre = sugerida
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -444,6 +457,10 @@ pub(crate) fn enganchar(
 pub(crate) struct Caidas {
     pub(crate) renderer: Cell<u64>,
     pub(crate) navegador: Cell<bool>,
+    /// Se pidió congelar la página y nada la descongeló después. Va aquí porque la que se recarga tras una caída ya no lo está.
+    pub(crate) congelada: Cell<bool>,
+    /// Cayó congelada: la que se recargó sigue oculta para Chromium hasta que se la muestre de nuevo.
+    pub(crate) por_mostrar: Cell<bool>,
 }
 
 /// El tipo de ProcessFailed como lo nombra WebView2 (COREWEBVIEW2_PROCESS_FAILED_KIND).
@@ -509,9 +526,9 @@ pub(crate) struct Navegaciones {
     /// Navegaciones canceladas por ir a un cierre de sesión.
     pub(crate) bloqueadas: u64,
     pub(crate) ultima_bloqueada: String,
-    /// La espera de `navegar` y el id de la navegación que le toca, en cuanto empieza.
+    /// La espera de `navigate` y el id de la navegación que le toca, en cuanto empieza.
     espera: Option<(Option<u64>, ReplySender<()>)>,
-    /// La URL que pidió `navegar`: una navegación anterior que empieza tarde no se toma por la suya.
+    /// La URL que pidió `navigate`: una navegación anterior que empieza tarde no se toma por la suya.
     url_esperada: Option<String>,
 }
 
@@ -553,7 +570,7 @@ impl Navegaciones {
         }
     }
 
-    /// Una navegación terminó; si es la que espera `navegar`, devuelve a quién avisar.
+    /// Una navegación terminó; si es la que espera `navigate`, devuelve a quién avisar.
     // La de una navegación anterior trae otro id y no resuelve la nueva.
     pub(crate) fn termino(&mut self, id: u64) -> Option<ReplySender<()>> {
         self.terminadas += 1;
@@ -562,6 +579,17 @@ impl Navegaciones {
             _ => None,
         }
     }
+}
+
+/// El error de una carga que no trajo la página. `causa` es el WebErrorStatus de WebView2, y `http`, el código de la
+/// respuesta: 0 si no hubo ninguna, None si esta versión no lo dice.
+pub(crate) fn fallo_de_carga(exito: bool, causa: i32, http: Option<i32>) -> Option<Error> {
+    // WebView2 también da sin éxito una página que llegó con un error HTTP, y lo detenido o cancelado (9 y 14) o que
+    // pide credenciales (17 y 18).
+    let grave = !exito && http == Some(0) && ![9, 14, 17, 18].contains(&causa);
+    grave.then(|| Error::Page {
+        message: format!("load-failed:{causa}"),
+    })
 }
 
 /// Un envío que falló. `tras_el_pedido`: el pedido ya salió hacia la página, así que el clic pudo ocurrir; antes
@@ -603,6 +631,9 @@ pub struct Panel {
 pub struct Reading {
     /// The answer, as text.
     pub text: Text,
+    /// The same answer as `text`, as Markdown: headings, lists, links with their address, tables, code with its language,
+    /// quotes, bold and italic, and `<sup>` and `<sub>`. None if there is no answer. The files stay in `files`.
+    pub markdown: Option<Text>,
     /// The answer, as the page's own HTML.
     pub html: Option<Text>,
     /// The sources the page shows apart from the answer: title and address.
@@ -611,7 +642,7 @@ pub struct Reading {
     pub generating: Option<bool>,
     /// How the page tells that it finished, from its spec.
     pub completion_kind: Option<String>,
-    /// How long the answer had been still, in milliseconds.
+    /// How long an answer has to be still to count as finished, in milliseconds, from its spec.
     pub quiescence_ms: Option<i64>,
     /// The model the page says it used.
     pub model_label: Option<Text>,
@@ -627,7 +658,8 @@ pub struct Reading {
     pub user_messages: Option<i64>,
     /// Whether the last answer offers a download.
     pub download_link: bool,
-    /// Why the reading is not good.
+    /// Why the reading is not good. `Error::Page` with the message `answer-not-found` means that the page has no
+    /// answer where its description says.
     pub problem: Option<Error>,
 }
 
@@ -662,10 +694,20 @@ pub enum FileProblem {
 pub struct AnswerFile {
     /// Where it comes from.
     pub origin: Origin,
-    /// The name the page gives it.
+    /// The name the page gives it, or `image-N.svg` for the code of an SVG block.
     pub name: String,
     /// Where it was saved, or why it was not.
     pub file: Result<PathBuf, FileProblem>,
+}
+
+/// Si la página contestó que no hizo el pedido: `tomado` dice si lo tomó, y `codigo`, con qué error terminó. Solo lo
+/// que enviar.js comprueba antes de pulsar; con cualquier otra respuesta el clic pudo ocurrir.
+fn sin_hacer(tomado: bool, codigo: &str) -> bool {
+    if tomado {
+        ["send-without-page-script", "expired"].contains(&codigo)
+    } else {
+        codigo.starts_with("error:")
+    }
 }
 
 /// The most files taken from one answer.
@@ -691,6 +733,8 @@ pub(crate) struct Escrito {
     /// Los mensajes de la persona y las respuestas que había en el chat.
     pub(crate) mensajes: i64,
     pub(crate) respuestas: i64,
+    /// Las letras son las del texto, pero sus saltos de línea no.
+    pub(crate) saltos_cambiados: bool,
 }
 
 /// Why a paste is not good. Nothing was sent.
@@ -718,9 +762,11 @@ impl Panel {
             .map_err(Error::system)
     }
 
-    /// Opens an `https:` address or `about:blank`; it starts at once and the future ends when the page loaded.
+    /// Opens an `https:` address or `about:blank`; it starts at once and the future ends when the page loaded. If no page
+    /// came, the error is `Error::Page` with the message `load-failed:N`, where N is the WebErrorStatus of WebView2.
     // Un cierre de sesión se bloquea antes de navegar: WebView2 cuenta Navigate como iniciada por la persona.
     pub fn navigate(&self, url: &str) -> impl Future<Output = Result<(), Error>> + use<> {
+        self.descongelar();
         let bloqueada = Error::SignOutBlocked { url: url.into() };
         let (nav, antes) = (self.nav.clone(), self.blocked());
         let carga = if !se_puede_abrir(url) {
@@ -757,8 +803,10 @@ impl Panel {
         }
     }
 
-    /// Reloads the page and ends when it loaded; it works on a page that does not answer.
+    /// Reloads the page and ends when it loaded, with the same errors as `navigate`; it works on a page that does not
+    /// answer.
     pub fn reload(&self) -> Reply<()> {
+        self.descongelar();
         let (enviar, respuesta) = channel();
         self.nav.borrow_mut().esperar(None, enviar);
         if let Err(e) = self.webview.reload() {
@@ -808,6 +856,7 @@ impl Panel {
 
     /// Gives the keyboard to the page.
     pub fn focus(&self) -> Result<(), Error> {
+        self.descongelar();
         self.webview.focus().map_err(Error::system)
     }
 
@@ -830,8 +879,15 @@ impl Panel {
         self.ejecutar_o(js, wait, Error::ScriptTimeout { wait })
     }
 
-    /// Ejecuta con `techo`; si vence, responde `error`.
+    /// Ejecuta con `techo`; si vence, responde `error`. En una página congelada los relojes no andan y lo que los espera
+    /// no termina: se descongela en cada pedido, así una operación en curso sigue aunque la congelen a la mitad.
     fn ejecutar_o(&self, js: &str, techo: Duration, error: Error) -> Reply<String> {
+        self.descongelar();
+        self.evaluar(js, techo, error)
+    }
+
+    /// Como `ejecutar_o`, sin descongelar: solo para el sondeo, que contesta sin esperar a ningún reloj.
+    fn evaluar(&self, js: &str, techo: Duration, error: Error) -> Reply<String> {
         let (enviar, respuesta) = channel();
         let enviar = Mutex::new(Some(enviar));
         let r = self
@@ -849,7 +905,8 @@ impl Panel {
 
     /// Pulsa el botón que abre un chat nuevo (`nuevaConversacion.boton` de la descripción): Muse abre en «Chat
     /// principal» y el suyo es un chat paralelo. false si todavía no está; true si se pulsó o no hay botón que pulsar.
-    pub(crate) async fn pulsar_chat_nuevo(&self, spec: &Spec) -> bool {
+    /// Una página trabada que lo corre después de `limite` ya no lo pulsa.
+    pub(crate) async fn pulsar_chat_nuevo(&self, spec: &Spec, limite: Instant) -> bool {
         let Some(boton @ Value::Text(_)) =
             campo(&spec.valor, "nuevaConversacion").and_then(|n| campo(n, "boton"))
         else {
@@ -858,7 +915,11 @@ impl Panel {
         // El selector va como literal JSON (escapado), no la descripción entera.
         let mut js = b"(()=>{const b=document.querySelector(".to_vec();
         json::write(boton, &mut js);
-        js.extend_from_slice(b"); if(!b) return false; b.click(); return true;})()");
+        let vence = vence_en(limite);
+        js.extend_from_slice(
+            format!("); if(!b||Date.now()>={vence}) return false; b.click(); return true;}})()")
+                .as_bytes(),
+        );
         self.ejecutar(&String::from_utf8_lossy(&js))
             .await
             .is_ok_and(|r| r == "true")
@@ -882,12 +943,12 @@ impl Panel {
     }
 
     /// Una operación del script de página (escribir, leerCompositor, chatVacio…):
-    /// inyecta el script si la página no lo tiene, lo pide y consulta cada 100 ms hasta el techo.
+    /// inyecta el script si la página no lo tiene, lo pide y consulta hasta el techo.
     async fn correr(
         &self,
         op: &str,
         spec: &Spec,
-        texto: Option<&Text>,
+        datos: &[(&str, Value)],
         espera: Duration,
     ) -> Result<Value, Error> {
         if !OPERACIONES.contains(&op) {
@@ -895,11 +956,7 @@ impl Panel {
                 operation: op.into(),
             });
         }
-        let datos: Vec<_> = texto
-            .map(|t| ("texto", Value::Text(t.clone())))
-            .into_iter()
-            .collect();
-        self.pedir_al_script(None, op, spec, &datos, espera, &Cell::new(false))
+        self.pedir_al_script(None, op, spec, datos, espera, &Cell::new(false))
             .await
     }
 
@@ -959,17 +1016,22 @@ impl Panel {
     ) -> Result<Value, Error> {
         // Cada script de adentro corta en lo que le queda a la operación,
         // así una página colgada no estira la espera hasta el techo de 90 s de cada ejecutar.
-        let limite = Instant::now() + espera;
+        let limite = dentro_de(espera);
         let vencida = Error::OperationTimeout {
             operation: op.into(),
             wait: espera,
         };
         let ejecutar = |js: &str| {
             let resta = limite.saturating_duration_since(Instant::now());
-            self.ejecutar_o(js, resta.min(SCRIPT_TIMEOUT), vencida.clone())
+            let techo = resta.min(SCRIPT_TIMEOUT);
+            if op == "estado" {
+                self.evaluar(js, techo, vencida.clone())
+            } else {
+                self.ejecutar_o(js, techo, vencida.clone())
+            }
         };
         while ejecutar("typeof window.__chatcog").await? != "\"object\"" {
-            let r = ejecutar(&format!("{PAGINA_JS}\n;'ok'")).await?;
+            let r = ejecutar(&format!("{MARKDOWN_JS}\n{PAGINA_JS}\n;'ok'")).await?;
             // Vacío: el documento se estaba reemplazando (carga en curso). Se inyecta de nuevo, no se repite el pedido.
             if r.is_empty() && Instant::now() < limite {
                 let _ = sleep(Duration::from_millis(100)).await;
@@ -1006,13 +1068,20 @@ impl Panel {
             // Cada surrogate suelto queda como \uXXXX: el pedido es UTF-8 válido y nada se pierde.
             json::write(valor, &mut pedido);
         }
-        pedido.push(b'}');
-        // Desde aquí el clic pudo ocurrir aunque la respuesta falle.
+        // Una página trabada puede correr esto cuando ya nadie lo espera: con esta hora sabe que no tiene que hacerlo.
+        pedido.extend_from_slice(format!(",\"vence\":{}}}", vence_en(limite)).as_bytes());
+        // Desde aquí el clic pudo ocurrir aunque la respuesta falle, salvo que la página conteste que no lo hizo.
         pedido_hecho.set(true);
         let pedir = llamada("pedir", &String::from_utf8_lossy(&pedido), objeto);
         let r = ejecutar(&pedir).await?;
         if r != "\"ok\"" {
             let codigo = json::parse(&r).and_then(|v| texto_de(Some(&v)));
+            if sin_hacer(false, codigo.as_deref().unwrap_or_default()) {
+                pedido_hecho.set(false);
+            }
+            if codigo.as_deref() == Some("error:expired:") {
+                return Err(vencida);
+            }
             return Err(Error::from_request(codigo.as_deref(), r));
         }
         let consultar = llamada("consultar", &id, objeto);
@@ -1030,9 +1099,15 @@ impl Panel {
                     return Ok(campo(&estado, "resultado").cloned().unwrap_or(Value::Null));
                 }
                 Some("error") => {
-                    return Err(Error::from_page(
-                        texto_de(campo(&estado, "error")).unwrap_or_default(),
-                    ));
+                    let codigo = texto_de(campo(&estado, "error")).unwrap_or_default();
+                    if sin_hacer(true, &codigo) {
+                        pedido_hecho.set(false);
+                    }
+                    return Err(if codigo == "expired" {
+                        vencida
+                    } else {
+                        Error::from_page(codigo)
+                    });
                 }
                 _ => {}
             }
@@ -1044,8 +1119,9 @@ impl Panel {
         }
     }
 
-    /// Las imágenes (128 × 128 o más) y las descargas del turno según spec.binarios, una por
-    /// una, a `parcial`. Solo pulsa lo que nombra la spec; nunca envía. Vacío si la spec no tiene «binarios».
+    /// Las imágenes (128 × 128 o más) y las descargas del turno según spec.binarios, y el código de sus bloques
+    /// SVG según spec.bloquesSvg, uno por uno, a `parcial`. Solo pulsa lo que nombra la spec; nunca envía. Vacío
+    /// si la spec no tiene ninguno de los dos campos.
     pub(crate) async fn capturar_binarios(
         &self,
         spec: &Spec,
@@ -1264,6 +1340,7 @@ impl Panel {
 
     /// Puts the page above the other panels; they keep running.
     pub fn bring_to_front(&self) {
+        self.descongelar();
         self.a_la_vista.set(true);
         windows::apilar(self.contenedor, true);
     }
@@ -1315,6 +1392,7 @@ impl Panel {
 
     /// Como `devtools`, para lo que el motor hace en cualquier página.
     fn pedir_a_devtools(&self, metodo: &str, parametros: &str) -> Reply<String> {
+        self.descongelar();
         match windows::devtools(&self.webview, metodo, parametros) {
             Ok(r) => r.with_timeout(
                 SCRIPT_TIMEOUT,
@@ -1327,8 +1405,53 @@ impl Panel {
         }
     }
 
+    /// Congela la página: sigue en memoria y no corre nada hasta que algo la descongele. Responde si quedó congelada.
+    // `Page.setWebLifecycleState` es el estado «frozen» de Page Lifecycle:
+    // https://developer.chrome.com/docs/web-platform/page-lifecycle-api
+    pub(crate) async fn congelar(&self) -> Result<bool, Error> {
+        // Antes de pedirlo: lo que llegue mientras tanto la descongela después.
+        if !self.caidas.congelada.replace(true) {
+            let wait = ESPERA_CORTA;
+            let method = "Page.setWebLifecycleState";
+            let pedido = windows::devtools(&self.webview, method, r#"{"state":"frozen"}"#);
+            let hecho = async {
+                let error = Error::DevToolsTimeout {
+                    method: method.into(),
+                    wait,
+                };
+                pedido?.with_timeout(wait, error).await
+            };
+            if let Err(e) = hecho.await {
+                // No se sabe si llegó a congelarse.
+                self.descongelar();
+                return Err(e);
+            }
+        }
+        Ok(self.congelada())
+    }
+
+    /// Lo primero de toda operación sobre la página. No espera: lo que venga después llega después.
+    pub(crate) fn descongelar(&self) {
+        let congelada = self.caidas.congelada.replace(false);
+        if (self.caidas.por_mostrar.replace(false) || congelada)
+            && let Err(e) = windows::descongelar(&self.webview)
+        {
+            eprintln!("The page could not be unfrozen: {e}");
+        }
+    }
+
+    pub(crate) fn congelada(&self) -> bool {
+        self.caidas.congelada.get()
+    }
+
+    /// Hay una captura de archivos en curso, que espera descargas de la página.
+    pub(crate) fn capturando(&self) -> bool {
+        self.descargas.borrow().carpeta.is_some()
+    }
+
     /// A picture of the page as it looks now, in PNG.
     pub fn preview(&self) -> Reply<Vec<u8>> {
+        self.descongelar();
         match windows::capturar_vista(&self.webview) {
             Ok(r) => r.with_timeout(
                 SCRIPT_TIMEOUT,
@@ -1345,6 +1468,7 @@ impl Panel {
         if !self.en_pagina_de_prueba() {
             return fallida(Error::TestPagesOnly);
         }
+        self.descongelar();
         match windows::borrar_datos(&self.webview) {
             Ok(r) => r.with_timeout(
                 SCRIPT_TIMEOUT,
@@ -1428,7 +1552,12 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
         espera: Duration,
     ) -> Result<Escrito, PasteError> {
         let r = self
-            .correr("escribir", spec, Some(texto), espera)
+            .correr(
+                "escribir",
+                spec,
+                &[("texto", Value::Text(texto.clone()))],
+                espera,
+            )
             .await
             .map_err(PasteError::Failed)?;
         let entero = |k| entero_de(campo(&r, k)).unwrap_or(0);
@@ -1457,6 +1586,7 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
                 para_enviar,
                 mensajes: entero("mensajes"),
                 respuestas: entero("respuestas"),
+                saltos_cambiados: campo(&r, "saltosCambiados") == Some(&Value::Bool(true)),
             });
         }
         Err(match codigo.as_deref() {
@@ -1476,7 +1606,7 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
     /// El texto del compositor, sin pérdida; None si no está.
     pub(crate) async fn leer_compositor(&self, spec: &Spec) -> Result<Option<Text>, Error> {
         Ok(
-            match self.correr("leerCompositor", spec, None, ESPERA).await? {
+            match self.correr("leerCompositor", spec, &[], ESPERA).await? {
                 Value::Text(t) => Some(t),
                 _ => None,
             },
@@ -1486,18 +1616,29 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
     /// Si el chat no tiene mensajes; None si la página no lo puede decir.
     pub(crate) async fn chat_vacio(&self, spec: &Spec) -> Result<Option<bool>, Error> {
         Ok(
-            match self.correr("chatVacio", spec, None, ESPERA_CORTA).await? {
+            match self.correr("chatVacio", spec, &[], ESPERA_CORTA).await? {
                 Value::Bool(b) => Some(b),
                 _ => None,
             },
         )
     }
 
-    /// Generando, fin y zoom, como los da la página.
-    pub(crate) async fn estado(&self, spec: &Spec) -> Result<PageState, Error> {
-        let e = self.correr("estado", spec, None, ESPERA_CORTA).await?;
+    /// Generando, fin y zoom, como los da la página, y los últimos `cola` caracteres de la última respuesta.
+    pub(crate) async fn estado(
+        &self,
+        spec: &Spec,
+        cola: usize,
+    ) -> Result<(PageState, Text), Error> {
+        let cola = Value::Integer(cola as i64);
+        let e = self
+            .correr("estado", spec, &[("cola", cola)], ESPERA_CORTA)
+            .await?;
+        let cola = match campo(&e, "cola") {
+            Some(Value::Text(t)) => t.clone(),
+            _ => Text::default(),
+        };
         let entero = |k| entero_de(campo(&e, k));
-        Ok(PageState {
+        let estado = PageState {
             generating: bool_de(campo(&e, "generando")),
             finished: match texto_de(campo(&e, "fin")).as_deref() {
                 Some("observado") => Some(Finish::Seen),
@@ -1507,19 +1648,20 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
             zoom: entero("zoom"),
             messages: entero("mensajes").unwrap_or(0),
             answers: entero("respuestas").unwrap_or(0),
-        })
+        };
+        Ok((estado, cola))
     }
 
-    /// DIA-001: el diagnóstico de selectores, de solo lectura, tal como lo arma el script.
+    /// El diagnóstico de selectores, de solo lectura, tal como lo arma el script.
     pub(crate) async fn diagnostico(&self, spec: &Spec) -> Result<Value, Error> {
-        self.correr("diagnostico", spec, None, ESPERA_DIAGNOSTICO)
+        self.correr("diagnostico", spec, &[], ESPERA_DIAGNOSTICO)
             .await
     }
 
     /// La operación leer de pagina.js o, con assistantMessage.pick = «todosDesdeUsuario», la de leer-todos.js.
     async fn leer_crudo(&self, spec: &Spec) -> Result<Value, Error> {
         if pick_del_asistente(&spec.valor).as_deref() != Some("todosDesdeUsuario") {
-            return self.correr("leer", spec, None, ESPERA_LEER).await;
+            return self.correr("leer", spec, &[], ESPERA_LEER).await;
         }
         let pedido_hecho = Cell::new(false);
         self.pedir_al_script(
@@ -1534,8 +1676,9 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
     }
 
     /// La respuesta con su html crudo y, si el informe está en un
-    /// iframe, el informe a continuación. Un fallo queda en el error de la lectura.
-    pub(crate) async fn leer(&self, id: &str, spec: &Spec) -> Reading {
+    /// iframe, el informe a continuación. Un fallo queda en el error de la lectura. La `marca` con la que termina el mensaje
+    /// sale antes de juntarlo con lo que sigue; la del final de todo la quita quien llama.
+    pub(crate) async fn leer(&self, id: &str, spec: &Spec, marca: &Text) -> Reading {
         let con_fallo = |e: Error| Reading {
             generating: Some(false),
             problem: Some(e),
@@ -1549,8 +1692,17 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
             Some(Value::Text(t)) => Some(t.clone()),
             _ => None,
         };
+        let fin = |i: usize| match campo(&j, "finDelMensaje") {
+            Some(Value::List(l)) => l.get(i).and_then(|n| entero_de(Some(n))),
+            _ => None,
+        };
+        let sin_marca_del_mensaje = |t, i| {
+            let hasta = fin(i).and_then(|n| usize::try_from(n).ok());
+            sin_marca_del_mensaje(t, marca, hasta)
+        };
         let mut l = Reading {
-            text: t("text").unwrap_or_default(),
+            text: sin_marca_del_mensaje(t("text").unwrap_or_default(), 0),
+            markdown: t("markdown").map(|m| sin_marca_del_mensaje(m, 1)),
             generating: bool_de(campo(&j, "generating")),
             completion_kind: texto_de(campo(&j, "completionKind")),
             quiescence_ms: entero_de(campo(&j, "quiescenceMs")),
@@ -1563,7 +1715,7 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
             problem: texto_de(campo(&j, "error")).map(Error::from_page),
             ..Default::default()
         };
-        // Las fuentes que la página muestra aparte, en cualquier etapa.
+        // Las fuentes que la página muestra aparte.
         if l.problem.is_none() && campo(&spec.valor, "fuentes").is_some() {
             match self
                 .pedir_al_script(
@@ -1590,12 +1742,19 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
         }
         match self.leer_informe_en_iframe(spec).await {
             Err(e) => con_fallo(e),
-            Ok(Some((texto, html))) if !en_blanco(&texto) => {
-                l.text = if en_blanco(&l.text) {
-                    texto
-                } else {
-                    unir(&[&l.text, &Text::from("\n\n"), &texto])
+            Ok(Some((texto, markdown, html))) if !en_blanco(&texto) => {
+                let tras = |antes: &Text, informe: Text| {
+                    let corto = sin_marca(antes, marca);
+                    let antes = corto.as_ref().unwrap_or(antes);
+                    if en_blanco(antes) {
+                        informe
+                    } else {
+                        unir(&[antes, &Text::from("\n\n"), &informe])
+                    }
                 };
+                l.text = tras(&l.text, texto);
+                // Si falta el de una parte no va ninguno: a medias parecería entero.
+                l.markdown = l.markdown.take().zip(markdown).map(|(a, m)| tras(&a, m));
                 let antes = l.html.take().unwrap_or_default();
                 l.html = Some(unir(&[&antes, &Text::from("\n"), &html]));
                 l
@@ -1615,16 +1774,20 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
 
     /// El lector corre en el último iframe vivo cuya URL
     /// contiene frameUrl, también de otro origen. Solo lee. None si la spec no lo pide o no hay ese iframe.
-    async fn leer_informe_en_iframe(&self, spec: &Spec) -> Result<Option<(Text, Text)>, Error> {
+    async fn leer_informe_en_iframe(
+        &self,
+        spec: &Spec,
+    ) -> Result<Option<(Text, Option<Text>, Text)>, Error> {
         let Some(cfg) = campo(&spec.valor, "informeEnIframe") else {
             return Ok(None);
         };
+        self.descongelar();
         let frame = texto_de(campo(cfg, "frameUrl")).unwrap_or_default();
         let contenido = match campo(cfg, "contenido") {
             Some(Value::Text(t)) => t.clone(),
             _ => Text::default(),
         };
-        let mut js = format!("JSON.stringify(({LECTOR_INFORME})(").into_bytes();
+        let mut js = format!("{MARKDOWN_JS}\nJSON.stringify(({LECTOR_INFORME})(").into_bytes();
         json::escape(&contenido, &mut js);
         js.extend_from_slice(b"))");
         let Some(r) =
@@ -1647,10 +1810,16 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
             })
             .ok_or(Error::FrameNotJson { answer: crudo })?;
         let t = |k: &str| match campo(&v, k) {
-            Some(Value::Text(t)) => t.clone(),
-            _ => Text::default(),
+            Some(Value::Text(t)) => Some(t.clone()),
+            _ => None,
         };
-        Ok((v != Value::Null).then(|| (t("texto"), t("html"))))
+        Ok((v != Value::Null).then(|| {
+            (
+                t("texto").unwrap_or_default(),
+                t("markdown"),
+                t("html").unwrap_or_default(),
+            )
+        }))
     }
 
     fn vista(&self) -> webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2 {
@@ -1709,8 +1878,7 @@ fn unir(partes: &[&Text]) -> Text {
     Text::from_utf16(&u)
 }
 
-/// El origen de una URL (esquema y autoridad), como Uri.GetLeftPart(UriPartial.Authority).
-/// Sin usuario ni clave y sin el puerto por defecto, que Uri también quita; sin esquema o sin host, error.
+/// El origen de una URL (esquema y autoridad), sin usuario ni clave y sin el puerto por defecto; sin esquema o sin host, error.
 fn origen(url: &str) -> Result<String, Error> {
     let error = || Error::BadAddress { url: url.into() };
     let (esquema, resto) = url.split_once("://").ok_or_else(error)?;
@@ -1764,6 +1932,57 @@ mod pruebas {
     use super::*;
 
     #[test]
+    fn una_carga_falla_solo_si_no_llego_ninguna_pagina() {
+        // Certificado, servidor inalcanzable, tiempo, conexión cortada, sin red, sin DNS y lo que WebView2 no nombra.
+        for causa in [0, 1, 5, 6, 7, 8, 10, 11, 12, 13, 15, 16] {
+            let esperado = Error::Page {
+                message: format!("load-failed:{causa}"),
+            };
+            assert_eq!(fallo_de_carga(false, causa, Some(0)), Some(esperado));
+        }
+        // Cargó, respondió con un error HTTP que es una página, o la cortó la propia página.
+        assert_eq!(fallo_de_carga(true, 0, Some(200)), None);
+        assert_eq!(fallo_de_carga(false, 0, Some(403)), None);
+        assert_eq!(fallo_de_carga(false, 9, Some(200)), None);
+        // Detenida, cancelada (un cierre de sesión bloqueado) o a la espera de credenciales: no es una falla de la red.
+        for causa in [9, 14, 17, 18] {
+            assert_eq!(fallo_de_carga(false, causa, Some(0)), None, "{causa}");
+        }
+        // Sin el código de la respuesta no se sabe: se da por cargada, como antes.
+        assert_eq!(fallo_de_carga(false, 0, None), None);
+    }
+
+    #[test]
+    fn solo_lo_que_la_pagina_rechaza_antes_del_boton_no_se_hizo() {
+        for codigo in ["error:not-json:x", "error:expired:"] {
+            assert!(sin_hacer(false, codigo), "{codigo}");
+        }
+        for codigo in ["send-without-page-script", "expired"] {
+            assert!(sin_hacer(true, codigo), "{codigo}");
+            // La lista es la de enviar.js y siSigue, y lo que sale después de pulsar no la usa.
+            let (antes, despues) = ENVIAR_JS
+                .split_once("// Salió si")
+                .expect("la comprobación");
+            assert!((PAGINA_JS.to_owned() + antes).contains(&format!("new Error(\"{codigo}\")")));
+            let despues = &despues[..despues.find("const pedidos").unwrap()];
+            assert!(!despues.contains("Error(") && !despues.contains("siSigue"));
+        }
+        // Sin respuesta, con una que no se entiende o con una falla de la página, no se sabe.
+        for codigo in ["", "undefined", "ok", "expired", "send-without-page-script"] {
+            assert!(!sin_hacer(false, codigo), "{codigo}");
+        }
+        for codigo in [
+            "",
+            "unknown-request:pedido-1",
+            "Cannot read properties of null",
+            "expired: x",
+            "error:expired:",
+        ] {
+            assert!(!sin_hacer(true, codigo), "{codigo}");
+        }
+    }
+
+    #[test]
     fn se_pregunta_seguido_al_principio_y_cada_100_ms_en_una_operacion_larga() {
         let ms = |lleva| entre_consultas(Duration::from_millis(lleva)).as_millis();
         assert_eq!([ms(0), ms(400), ms(1000)], [20, 20, 50]);
@@ -1794,10 +2013,12 @@ mod pruebas {
         d.espera = Some(2);
         let malo = PathBuf::from(r"C:\Users\x\Downloads\..\..\malo.exe");
         let ruta = guardar(al_empezar_descarga(&mut d, &malo));
-        assert_eq!(
-            ruta,
-            parcial.join(format!("grok-{}-1.parcial", std::process::id()))
-        );
+        assert_eq!(ruta.parent(), Some(parcial.as_path()));
+        let propio = format!("grok-{}-", std::process::id());
+        assert!(ruta.file_name().is_some_and(|n| {
+            n.to_str()
+                .is_some_and(|n| n.starts_with(&propio) && n.ends_with(".parcial"))
+        }));
         assert_eq!(d.hechas[0].nombre, "malo.exe");
         // Las dos descargas de un mismo clic son del candidato que esperaba.
         let otra = guardar(al_empezar_descarga(&mut d, &original));
@@ -1821,8 +2042,38 @@ mod pruebas {
         assert_eq!(canceladas.get(), 1);
     }
 
-    /// La regla de invocaciones de skill de pagina.js y de enviar.js es la misma, y la misma
-    /// de la app que compara lo pegado; el comportamiento en la página lo prueba la app.
+    #[test]
+    fn dos_paneles_nunca_eligen_el_mismo_archivo_ni_uno_que_ya_existe() {
+        // El mismo perfil y la misma carpeta: WebView2 escribe encima de un archivo que ya existe.
+        let carpeta = std::env::temp_dir().join(format!("chatcog-nombres-{}", std::process::id()));
+        std::fs::create_dir_all(&carpeta).unwrap();
+        let nombre = |d: &mut Descargas| match al_empezar_descarga(d, Path::new("x.pdf")) {
+            AlEmpezar::Guardar(r) => r,
+            otro => panic!("{otro:?}"),
+        };
+        let panel = || Descargas {
+            carpeta: Some(carpeta.clone()),
+            prefijo: "main".into(),
+            espera: Some(0),
+            ..Default::default()
+        };
+        let (mut a, mut b) = (panel(), panel());
+        let primero = nombre(&mut a);
+        assert_ne!(primero, nombre(&mut b));
+        // Los nombres que siguen ya están en la carpeta.
+        let n: u64 = primero
+            .file_stem()
+            .and_then(|n| n.to_str()?.rsplit('-').next()?.parse().ok())
+            .unwrap();
+        for i in n..n + 50 {
+            let ocupado = format!("main-{}-{i}.parcial", std::process::id());
+            std::fs::write(carpeta.join(ocupado), "de otra IA").unwrap();
+        }
+        assert!(!nombre(&mut a).exists());
+        std::fs::remove_dir_all(&carpeta).unwrap();
+    }
+
+    /// La regla de invocaciones de skill de pagina.js y de enviar.js es la misma.
     #[test]
     fn la_regla_de_invocaciones_es_la_misma_en_pagina_y_enviar() {
         let regla = r"/^[/@][\p{Alphabetic}\p{N}][\p{Alphabetic}\p{N}\-_.:]*\s+/u";
@@ -1936,7 +2187,7 @@ mod pruebas {
     }
 
     #[test]
-    fn los_cierres_de_sesion_se_reconocen_como_en_panel_cpp() {
+    fn los_cierres_de_sesion_se_reconocen() {
         // /(logout|log-out|signout|sign-out)(\b|/|\?|$), sin distinguir mayúsculas.
         for si in [
             "https://chatcog.test/logout",

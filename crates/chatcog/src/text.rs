@@ -133,19 +133,33 @@ impl Text {
 
     /// Adds another text; a lone low surrogate at its start joins a lone high one at the end of this text.
     pub fn push_text(&mut self, otro: &Text) {
-        self.push_wtf8(&otro.0);
+        // ED abre los puntos D000..DFFF, de 3 bytes: los surrogates sueltos están ahí. Lo demás ya es válido.
+        let inicio = if otro.0.first() == Some(&0xED) { 3 } else { 0 };
+        self.push_wtf8(&otro.0[..inicio]);
+        self.0.extend_from_slice(&otro.0[inicio..]);
     }
 
-    /// Like `push_text`, with a slice of a `Text` cut at a code point boundary.
+    /// Like `push_text`, with a slice of the bytes of a `Text`. Each byte that is not valid WTF-8, as in a slice cut
+    /// inside a character, becomes U+FFFD.
     pub fn push_wtf8(&mut self, otro: &[u8]) {
-        match otro.first() {
-            // ED abre los puntos D000..DFFF, de 3 bytes: los surrogates sueltos están ahí.
-            Some(0xED) => {
-                let p = 0xD000 | ((otro[1] as u32 & 0x3F) << 6) | (otro[2] as u32 & 0x3F);
-                self.push_code_point(p);
-                self.0.extend_from_slice(&otro[3..]);
-            }
-            _ => self.0.extend_from_slice(otro),
+        let mut resto = otro;
+        loop {
+            let sanos = match std::str::from_utf8(resto) {
+                Ok(_) => resto.len(),
+                Err(e) => e.valid_up_to(),
+            };
+            self.0.extend_from_slice(&resto[..sanos]);
+            resto = match &resto[sanos..] {
+                [] => return,
+                [0xED, b @ 0xA0..=0xBF, c @ 0x80..=0xBF, sigue @ ..] => {
+                    self.push_code_point(0xD000 | ((*b as u32 & 0x3F) << 6) | (*c as u32 & 0x3F));
+                    sigue
+                }
+                [_, sigue @ ..] => {
+                    self.push_code_point(0xFFFD);
+                    sigue
+                }
+            };
         }
     }
 
@@ -287,6 +301,30 @@ mod pruebas {
         t.push_code_point(0xD83D);
         t.push_code_point(0xDE00);
         assert_eq!(t.as_str(), Some("😀"));
+    }
+
+    #[test]
+    fn empujar_bytes_cortados_no_termina_el_programa() {
+        let con = |bytes: &[u8]| {
+            let mut t = Text::from("a");
+            t.push_wtf8(bytes);
+            // Lo que quedó se puede leer entero.
+            assert_eq!(Text::from_utf16(&t.to_utf16()), t);
+            t.to_string_lossy().into_owned()
+        };
+        assert_eq!(con(&[0xED]), "a\u{FFFD}");
+        assert_eq!(con(&[0xED, 0xA0]), "a\u{FFFD}\u{FFFD}");
+        assert_eq!(con(&"ñb".as_bytes()[..1]), "a\u{FFFD}");
+        assert_eq!(con(&"ñb".as_bytes()[1..]), "a\u{FFFD}b");
+        assert_eq!(con(&[0xED, 0x41, 0x42, 0xFF]), "a\u{FFFD}AB\u{FFFD}");
+        // Lo bien cortado queda como estaba: un carácter D000..D7FF, un suelto y la mitad de un par.
+        assert_eq!(con("\u{D7A3}😀".as_bytes()), "a\u{D7A3}😀");
+        let mut t = Text::from_utf16(&[0xD83D]);
+        t.push_wtf8(Text::from_utf16(&[0xDE00, 0x62, 0xDC00]).as_bytes());
+        assert_eq!(t.to_utf16(), [0xD83D, 0xDE00, 0x62, 0xDC00]);
+        let mut t = Text::from_utf16(&[0xD83D]);
+        t.push_text(&Text::from_utf16(&[0xDE00, 0x62, 0xDC00]));
+        assert_eq!(t.to_utf16(), [0xD83D, 0xDE00, 0x62, 0xDC00]);
     }
 
     #[test]

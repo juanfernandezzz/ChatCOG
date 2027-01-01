@@ -22,14 +22,14 @@ jobs:
     env:
       VERUS_URL: https://github.com/verus-lang/verus/releases/download/release/0.2026.12.20.7c69201/verus-0.2026.12.20.7c69201-x86-linux.zip
       VERUS_SHA256: eadaef1792343e7bb8c220d63411d228d898085f5a66bca79e15754cf443b365
-      # The toolchain this Verus release asks for; rust-toolchain.toml stays as it is.
+      # The toolchain this Verus release asks for, over the one in rust-toolchain.toml.
       RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
       CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: nothing is assumed in the proved crate
         run: |
-          if grep -rnE 'assume\s*\(|admit\s*\(|external_body|verifier::external|external_fn_specification|assume_specification|exec_allows_no_decreases_clause' crates/chatcog-verified > "$RUNNER_TEMP/assumed.txt"; then
+          if grep -rnE 'assume\s*\(|admit\s*\(|external_body|verifier::external|verus_verify\s*\(\s*external|external_fn_specification|assume_specification|exec_allows_no_decreases_clause' crates/chatcog-verified > "$RUNNER_TEMP/assumed.txt"; then
             while IFS=: read -r f l _; do
               echo "::error file=$f,line=$l::assume, admit, external_body and the like are not allowed in a proved crate"
             done < "$RUNNER_TEMP/assumed.txt"
@@ -57,24 +57,41 @@ jobs:
       - name: cargo verus verify
         run: |
           echo "::add-matcher::.github/verus-matcher.json"
-          cargo verus verify -p chatcog-verified
+          cargo verus verify -p chatcog-verified --features proof
 
   # The engine alone, with plain cargo: its tests, its build for Android and what it may not bring in.
+  # tests/pages.rs runs the page scripts in the Chrome that the runner brings.
   linux:
     needs: verus
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup update stable && rustup target add aarch64-linux-android
-      - name: the engine brings no user interface
+      - run: rustup toolchain install && rustup target add aarch64-linux-android
+      - name: the engine brings no user interface and no Verus
         run: |
           cargo tree --locked -p chatcog -e normal,build,dev --target all --prefix none > "$RUNNER_TEMP/tree.txt"
           grep -q '^chatcog ' "$RUNNER_TEMP/tree.txt"
-          if cut -d' ' -f1 "$RUNNER_TEMP/tree.txt" | sort -u | grep -xE '(i-)?slint(-.*)?|typst(-.*)?|winit|egui|iced|bevy' > "$RUNNER_TEMP/extra.txt"; then
+          if cut -d' ' -f1 "$RUNNER_TEMP/tree.txt" | sort -u | grep -xE '(i-)?slint(-.*)?|typst(-.*)?|winit|egui|iced|bevy|vstd|verus_.*' > "$RUNNER_TEMP/extra.txt"; then
             echo "::error file=crates/chatcog/Cargo.toml::the engine cannot depend on: $(tr '\n' ' ' < "$RUNNER_TEMP/extra.txt")"
             exit 1
           fi
+      # Only a known vulnerability stops it: if the tool or its list cannot be downloaded, it says so and goes on.
+      - name: no known vulnerabilities in Cargo.lock
+        env:
+          AUDIT_URL: https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv0.23.0/cargo-audit-x86_64-unknown-linux-musl-v0.23.0.tgz
+          AUDIT_SHA256: 4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811
+        run: |
+          cd "$RUNNER_TEMP"
+          if curl -fsSL -o audit.tgz "$AUDIT_URL" && echo "$AUDIT_SHA256  audit.tgz" | sha256sum -c - && tar xzf audit.tgz --strip-components=1; then
+            ./cargo-audit audit --file "$GITHUB_WORKSPACE/Cargo.lock" > audit.txt 2>&1 && exit 0
+            cat audit.txt
+            if grep -qE 'vulnerabilit(y|ies) found' audit.txt; then
+              echo "::error file=Cargo.lock::known vulnerabilities: $(grep -oE 'RUSTSEC-[0-9]+-[0-9]+' audit.txt | sort -u | tr '\n' ' ')"
+              exit 1
+            fi
+          fi
+          echo "::warning file=Cargo.lock::the known vulnerabilities could not be checked"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --locked --workspace
       - run: cargo check --locked -p chatcog --target aarch64-linux-android
@@ -86,7 +103,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup update stable && rustup component add rustfmt clippy
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings

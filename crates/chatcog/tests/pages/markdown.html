@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><title>Prueba: una respuesta con formato</title></head>
+<body>
+  <!-- Una respuesta con todo lo que lleva el Markdown, escrita como la escriben las páginas. -->
+  <div class="usuario">Una pregunta</div>
+  <div class="respuesta">
+    <button class="excluido">Copiar</button>
+    <h2>Un <em>título</em></h2>
+    <p>Texto con <strong>negrita </strong>y <i>cursiva</i>,
+       <b>do</b><b>s tramos</b>, <code>let a = `b`;</code> y <a href="/camino?a=1#b">un enlace</a>.</p>
+    <p>Son 10<sup>-3</sup> m, H<sub>2</sub>O, 42<sup><a href="https://fuente.test/a_(b)">1</a></sup> y
+       <span class="katex"><span class="katex-mathml"><math><semantics><mrow><msup><mi>x</mi><mn>2</mn></msup></mrow><annotation encoding="application/x-tex">x^2</annotation></semantics></math></span><span class="katex-html" aria-hidden="true">x2</span></span>
+       o <math><msup><mi>y</mi><msup><mi>z</mi><mn>3</mn></msup></msup></math>.</p>
+    <ol start="3">
+      <li><p>Tres</p><p>Otro párrafo</p></li>
+      <li>Cuatro
+        <ul><li>uno</li><li>dos<pre><code class="language-sh">ls
+cd</code></pre></li></ul>
+      </li>
+      <li></li>
+    </ol>
+    <blockquote><p>Una cita</p><p>de dos párrafos</p></blockquote>
+    <table>
+      <thead><tr><th>País</th><th>a | b</th></tr></thead>
+      <tbody><tr><td rowspan="2">Chile</td><td><b>1</b><br>dos</td></tr><tr><td>3</td></tr></tbody>
+    </table>
+    <table><tr><td>sin</td><td>encabezado</td></tr></table>
+    <pre><div>python<button>Copiar código</button></div><div><code class="hljs language-python">if a:
+    print("```")
+</code></div></pre>
+    <hr>
+    <p>1. no es lista<br># no es título</p>
+    <p>2 * 3 * 4, *literal*, snake_case, &lt;b&gt;, [no](enlace) y \*</p>
+    <p><a href="javascript:void 0">sin dirección</a>, <a href="mailto:a@b.test">correo</a>, <a href="ftp://x.test/">ftp</a></p>
+    <style>.a{}</style>
+  </div>
+</body>
+</html>

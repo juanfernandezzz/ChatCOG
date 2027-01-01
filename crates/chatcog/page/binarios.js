@@ -1,7 +1,8 @@
 "use strict";
-// Las imágenes y descargas del turno del asistente según spec.binarios, y las
-// fuentes que la página muestra aparte según spec.fuentes. Solo pulsa los botones de descarga, las vistas
-// previas, su cierre y el botón de fuentes que nombra la spec. Nunca envía nada.
+// Las imágenes y descargas del turno del asistente según spec.binarios, el código de sus bloques SVG según
+// spec.bloquesSvg (con codigoSvg de pagina.js, inyectado antes), y las fuentes que la página muestra aparte según
+// spec.fuentes. Solo pulsa los botones de descarga, las vistas previas, su cierre y el botón de fuentes que nombra la
+// spec. Nunca envía nada.
 (() => {
     const w = window;
     if (w.__chatcogFiles?.huella === "chatcog-binarios")
@@ -52,10 +53,8 @@
         el.click();
     }
     async function listar(spec) {
-        const b = spec.binarios;
+        const b = spec.binarios || {};
         candidatos = [];
-        if (!b)
-            return [];
         const raices = turnos(spec);
         if (b.imagenes) {
             for (const r of raices) {
@@ -80,11 +79,15 @@
                     candidatos.push({ origen: "descarga", d, el, nombre: d.abrirAntes ? "" : etiqueta(el) });
             }
         }
+        // Sin el turno, los mismos nodos que lee el texto: el turno puede traer un SVG de la persona. Van al final: si se
+        // pasa del tope de archivos queda afuera un SVG, que ya está en el texto, y no una descarga.
+        turnos({ ...spec, binarios: null }).flatMap((r) => todos(spec.bloquesSvg?.selector, r)).map((n) => w.__chatcog.funciones.codigoSvg(spec, n)).filter(Boolean)
+            .forEach((codigo, i) => candidatos.push({ origen: "imagen", codigo, nombre: `image-${i + 1}.svg` }));
         return candidatos.map((c) => ({ origen: c.origen, nombre: c.nombre }));
     }
     async function entregar(k) {
         const c = candidatos[Number(k)];
-        if (!c || !c.el.isConnected)
+        if (!c || (!c.codigo && !c.el.isConnected))
             return { motivo: "entrega" };
         if (c.origen === "imagen") {
             // Medido en Grok: la imagen de otro origen responde 403 sin las cookies de la cuenta;
@@ -98,7 +101,7 @@
                     return null;
                 }
             };
-            const blob = (await traer()) || (await traer({ credentials: "include" }));
+            const blob = c.codigo ? new Blob([c.codigo], { type: "image/svg+xml" }) : (await traer()) || (await traer({ credentials: "include" }));
             if (!blob)
                 return { motivo: "entrega" };
             if (blob.size > TOPE_BYTES)
@@ -178,6 +181,9 @@
             catch (e) {
                 return `error:not-json:${e instanceof Error ? e.message : String(e)}`;
             }
+            // Lo que llega cuando el motor ya se rindió no se hace.
+            if (p.vence && Date.now() >= p.vence)
+                return "error:expired:";
             const op = p.op === "listar" ? listar(p.spec) : p.op === "entregar" ? entregar(p.texto) : p.op === "fuentes" ? fuentes(p.spec) : null;
             if (!op)
                 return `error:unknown-operation:${p.op}`;

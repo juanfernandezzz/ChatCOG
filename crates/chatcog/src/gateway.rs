@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
@@ -13,6 +13,7 @@ use wry::raw_window_handle::HasWindowHandle;
 
 use crate::error::Error;
 use crate::json::Value;
+use crate::marca::sin_marca;
 use crate::panel::{
     AnswerFile, Browser, ErrorEnvio, PageState, Panel, PasteError, Pasted, Reading, Spec,
 };
@@ -22,6 +23,7 @@ use crate::{Text, specs};
 /// Tres lecturas vacías seguidas: un editor puede restaurar un borrador propio después de navegar.
 const LECTURAS_VACIAS: u32 = 3;
 const ENTRE_LECTURAS: Duration = Duration::from_millis(300);
+/// Lo que puede tardar en total abrir un chat nuevo.
 const ESPERA_CHAT_NUEVO: Duration = Duration::from_secs(60);
 /// Lo que se espera a que aparezca el botón que abre un chat nuevo: 50 veces cada 200 ms.
 const INTENTOS_BOTON: u32 = 50;
@@ -76,6 +78,7 @@ struct Pegado {
     /// Los mensajes de la persona y las respuestas que había en el chat, sumados.
     mensajes: i64,
     respuestas: i64,
+    saltos_cambiados: bool,
 }
 
 #[derive(Default)]
@@ -84,27 +87,53 @@ struct Participante {
     panel: Option<Rc<Panel>>,
     pegado: Option<Pegado>,
     enviado: bool,
+    /// A lo que se envió ya le contestaron, o se abrió otro chat: no hay nada que esperar.
+    contestado: bool,
     estado: Option<PageState>,
     /// Sube con cada pegado: un estado pedido antes de pegar no dice que la respuesta nueva terminó.
     vuelta: u64,
     vuelta_del_estado: u64,
+    /// La marca con la que la app pidió terminar la respuesta; vacía si no pidió ninguna.
+    marca: Text,
+    /// En el último estado, la última respuesta terminaba con la marca.
+    con_marca: bool,
 }
 
 impl Participante {
+    /// El último estado, si ya hay en él una respuesta a lo último que se pegó.
+    fn con_respuesta(&self) -> Option<&PageState> {
+        let (e, p) = (self.estado.as_ref()?, self.pegado.as_ref()?);
+        (self.vuelta_del_estado == self.vuelta && e.answers > p.respuestas).then_some(e)
+    }
+
+    /// Se envió y el chat todavía tiene `respuestas`, las mismas de antes: la que viene aún no empezó.
+    fn espera_respuesta(&self, respuestas: i64) -> bool {
+        self.enviado
+            && !self.contestado
+            && self
+                .pegado
+                .as_ref()
+                .is_some_and(|p| respuestas <= p.respuestas)
+    }
+
     fn respondio(&self) -> bool {
-        match (&self.estado, &self.pegado) {
-            (Some(e), Some(p)) => {
-                self.vuelta_del_estado == self.vuelta
-                    && e.finished.is_some()
-                    && e.answers > p.respuestas
-            }
-            _ => false,
-        }
+        self.con_respuesta().is_some_and(|e| e.finished.is_some())
+    }
+
+    /// Guarda un estado que se pidió cuando la vuelta y la marca eran esas; `cola` es el final de la última respuesta.
+    fn anotar(&mut self, estado: Option<(PageState, Text)>, vuelta: u64, marca: &Text) {
+        self.vuelta_del_estado = vuelta;
+        self.con_marca = self.marca == *marca
+            && estado
+                .as_ref()
+                .is_some_and(|(_, cola)| sin_marca(cola, marca).is_some());
+        self.estado = estado.map(|(e, _)| e);
+        self.contestado |= self.con_respuesta().is_some();
     }
 
     fn pegar(&mut self, pegado: Pegado) {
         self.pegado = Some(pegado);
-        self.enviado = false;
+        (self.enviado, self.contestado) = (false, false);
         self.vuelta += 1;
     }
 }
@@ -114,6 +143,8 @@ struct Interior {
     participantes: RefCell<HashMap<String, Participante>>,
     /// Hay una lectura de archivos en curso.
     archivos: Cell<bool>,
+    /// La app apagó el congelado.
+    sin_congelar: Cell<bool>,
 }
 
 /// The pages of several participants, each one under its own id. A clone is the same gateway.
@@ -156,6 +187,50 @@ async fn todos<F: Future>(futuros: impl IntoIterator<Item = F>) -> Vec<F::Output
     .await
 }
 
+/// Espera un futuro hasta `espera`, aunque algo de adentro tarde más; None si venció.
+async fn con_limite<T>(espera: Duration, f: impl Future<Output = T>) -> Option<T> {
+    let (mut f, mut reloj) = (pin!(f), pin!(sleep(espera)));
+    std::future::poll_fn(|cx| match f.as_mut().poll(cx) {
+        Poll::Ready(v) => Poll::Ready(Some(v)),
+        Poll::Pending => reloj.as_mut().poll(cx).map(|_| None),
+    })
+    .await
+}
+
+/// Mira una y otra vez, hasta `espera` en total, si la página muestra su compositor.
+async fn aparece(
+    espera: Duration,
+    mirar: impl AsyncFn() -> Result<bool, Error>,
+) -> Result<bool, Error> {
+    let contesto = Cell::new(false);
+    let insistir = async {
+        while !mirar().await? {
+            contesto.set(true);
+            sleep(ENTRE_COMPOSITORES).await?;
+        }
+        Ok(true)
+    };
+    con_limite(espera, insistir).await.unwrap_or_else(|| {
+        // Una página que no contestó no dice que no haya sesión.
+        contesto
+            .get()
+            .then_some(false)
+            .ok_or(Error::OperationTimeout {
+                operation: "leerCompositor".into(),
+                wait: espera,
+            })
+    })
+}
+
+/// Pulsa el botón que abre un chat nuevo en cuanto aparece. La página tampoco lo pulsa después de `limite`.
+async fn pulsar_chat_nuevo(panel: &Panel, spec: &Spec, limite: Instant) {
+    for _ in 0..INTENTOS_BOTON {
+        if panel.pulsar_chat_nuevo(spec, limite).await || sleep(ENTRE_INTENTOS).await.is_err() {
+            return;
+        }
+    }
+}
+
 /// Lo que respondió enviar.js, o por qué no respondió. Un estado que no se conoce pudo ser un clic.
 fn resultado(r: Result<(String, bool), ErrorEnvio>) -> SendOutcome {
     let (estado, seen) = match r {
@@ -174,6 +249,19 @@ fn resultado(r: Result<(String, bool), ErrorEnvio>) -> SendOutcome {
     })
 }
 
+/// La causa que da diagnostico de pagina.js, como error.
+fn codigo_sin_compositor(diagnostico: &Value) -> Option<Error> {
+    let Value::Object(campos) = diagnostico else {
+        return None;
+    };
+    campos.iter().find_map(|(k, v)| match v {
+        Value::Text(t) if k.as_str() == Some("sinCompositor") => Some(Error::Page {
+            message: t.to_string_lossy().into_owned(),
+        }),
+        _ => None,
+    })
+}
+
 fn vacio(t: &Text) -> bool {
     t.to_string_lossy().trim().is_empty()
 }
@@ -182,11 +270,25 @@ impl Gateway {
     /// Starts with the descriptions of a `specs.json` text, read once.
     pub fn new(specs: &str) -> Gateway {
         let g = Gateway(Rc::default());
+        g.describir(specs);
+        g
+    }
+
+    fn describir(&self, specs: &str) {
         for (id, spec) in specs::all(specs) {
             let id = id.to_string_lossy();
-            g.con(&id, |p| p.spec = Rc::new(Spec::from(spec)));
+            self.con(&id, |p| p.spec = Rc::new(Spec::from(spec)));
         }
-        g
+    }
+
+    /// Changes the descriptions to those of another `specs.json` text, after [`specs::check`]; if it is not right, it
+    /// changes nothing and gives that error. The open pages use theirs from their next operation on: one in progress ends
+    /// with the description it started with, and what was pasted or sent stays. An id that is not in the text keeps its own.
+    /// The app gets the text and makes sure of where it comes from: the engine downloads nothing.
+    pub fn update_specs(&self, specs: &str) -> Result<(), Error> {
+        specs::check(specs)?;
+        self.describir(specs);
+        Ok(())
     }
 
     /// Gives an id its page description, new or changed; two ids may use the same provider.
@@ -208,7 +310,8 @@ impl Gateway {
             .ok_or(Error::PanelClosed)
     }
 
-    /// Creates the panel of an id and starts loading its page; the future ends when it has loaded.
+    /// Creates the panel of an id and starts loading its page; the future ends when it has loaded, with the errors of
+    /// `Panel::navigate`.
     /// Opening an id again replaces its panel and keeps what was pasted and whether it was sent.
     pub fn open<W: HasWindowHandle>(
         &self,
@@ -242,40 +345,43 @@ impl Gateway {
         self.0.participantes.borrow().get(id)?.panel.clone()
     }
 
-    /// Presses the button that opens a new chat, on the pages whose description has one.
+    /// Presses the button that opens a new chat, on the pages whose description has one. It takes up to 60 s.
     pub async fn press_new_chat(&self, id: &str) {
         let Ok((panel, spec)) = self.abierto(id) else {
             return;
         };
-        for _ in 0..INTENTOS_BOTON {
-            if panel.pulsar_chat_nuevo(&spec).await || sleep(ENTRE_INTENTOS).await.is_err() {
-                return;
-            }
-        }
+        let limite = Instant::now() + ESPERA_CHAT_NUEVO;
+        con_limite(ESPERA_CHAT_NUEVO, pulsar_chat_nuevo(&panel, &spec, limite)).await;
     }
 
-    /// Opens a new chat and waits until it stays empty.
+    /// Opens a new chat and waits until it stays empty, up to 60 s in all.
     pub async fn new_chat(&self, id: &str) -> Result<(), Error> {
         let (panel, spec) = self.abierto(id)?;
-        panel.navigate(&spec.url()).await?;
-        self.press_new_chat(id).await;
         let limite = Instant::now() + ESPERA_CHAT_NUEVO;
-        let mut vacias = 0;
-        loop {
-            let compositor = panel.leer_compositor(&spec).await;
-            let chat = panel.chat_vacio(&spec).await;
-            vacias = match (compositor, chat) {
-                (Ok(Some(t)), Ok(Some(true))) if vacio(&t) => vacias + 1,
-                // La página todavía está cargando, o tiene algo: se vuelve a contar.
-                _ => 0,
-            };
-            if vacias >= LECTURAS_VACIAS {
-                return Ok(());
+        let abrir = async {
+            panel.navigate(&spec.url()).await?;
+            pulsar_chat_nuevo(&panel, &spec, limite).await;
+            let mut vacias = 0;
+            loop {
+                let compositor = panel.leer_compositor(&spec).await;
+                let chat = panel.chat_vacio(&spec).await;
+                vacias = match (compositor, chat) {
+                    (Ok(Some(t)), Ok(Some(true))) if vacio(&t) => vacias + 1,
+                    // La página todavía está cargando, o tiene algo: se vuelve a contar.
+                    _ => 0,
+                };
+                if vacias >= LECTURAS_VACIAS {
+                    self.con(id, |p| p.contestado = true);
+                    return Ok(());
+                }
+                sleep(ENTRE_LECTURAS)
+                    .await
+                    .map_err(|_| Error::ChatNotEmpty)?;
             }
-            if Instant::now() > limite || sleep(ENTRE_LECTURAS).await.is_err() {
-                return Err(Error::ChatNotEmpty);
-            }
-        }
+        };
+        con_limite(ESPERA_CHAT_NUEVO, abrir)
+            .await
+            .unwrap_or(Err(Error::ChatNotEmpty))
     }
 
     /// Whether the chat has no messages; None if the page cannot tell.
@@ -284,19 +390,15 @@ impl Gateway {
         panel.chat_vacio(&spec).await
     }
 
-    /// Whether the page shows its composer, giving it up to `wait` to appear.
+    /// Whether the page shows its composer, giving it up to `wait` to appear. A page that does not answer in that time
+    /// is an error, because it does not say whether there is a session: even one that shows it needs a moment to answer, so
+    /// a `wait` near zero is usually an error.
     pub async fn signed_in(&self, id: &str, wait: Duration) -> Result<bool, Error> {
         let (panel, spec) = self.abierto(id)?;
-        let limite = Instant::now() + wait;
-        loop {
-            if panel.leer_compositor(&spec).await?.is_some() {
-                return Ok(true);
-            }
-            if Instant::now() > limite {
-                return Ok(false);
-            }
-            sleep(ENTRE_COMPOSITORES).await?;
-        }
+        aparece(wait, async || {
+            Ok(panel.leer_compositor(&spec).await?.is_some())
+        })
+        .await
     }
 
     /// Erases what the site of this page stored, session included, and opens the page again.
@@ -340,9 +442,20 @@ impl Gateway {
                 texto: e.para_enviar,
                 mensajes: e.mensajes + e.respuestas,
                 respuestas: e.respuestas,
+                saltos_cambiados: e.saltos_cambiados,
             })
         });
         Ok(e.pegado)
+    }
+
+    /// What the page did to the last text pasted in an id, which can still be sent: `Error::Page` with the message
+    /// `line-breaks-changed` means that its words are all there, but not its line breaks. None if it is as it was given.
+    pub fn paste_notice(&self, id: &str) -> Option<Error> {
+        let participantes = self.0.participantes.borrow();
+        let pegado = participantes.get(id)?.pegado.as_ref()?;
+        pegado.saltos_cambiados.then(|| Error::Page {
+            message: "line-breaks-changed".into(),
+        })
     }
 
     /// Says what had been pasted before the program was opened again; a known paste is not replaced.
@@ -352,16 +465,40 @@ impl Gateway {
                 texto: text.clone(),
                 mensajes: 0,
                 respuestas: 0,
+                saltos_cambiados: false,
             });
         });
     }
 
-    /// Forgets what was pasted in an id and whether it was sent.
+    /// Forgets what was pasted in an id, whether it was sent and the mark its answer was expected to end with.
     pub fn forget(&self, id: &str) {
         self.con(id, |p| {
             p.pegado = None;
             p.enviado = false;
+            p.marca = Text::default();
+            p.con_marca = false;
         });
+    }
+
+    /// Says which mark the answers of an id should end with, because the app asked for it in its prompt: the engine adds
+    /// nothing to the text it pastes. An empty mark removes it, and one without letters or digits is never found.
+    /// Choose one that no word ends with, like `[[END]]`: with `OS`, an answer that ends in «iOS» would lose it.
+    pub fn expect_mark(&self, id: &str, mark: &Text) {
+        self.con(id, |p| {
+            p.marca = mark.clone();
+            p.con_marca = false;
+        });
+    }
+
+    /// Whether, in the last poll, the answer to the last text pasted ended with the mark of [`Gateway::expect_mark`]. The
+    /// spaces and the formatting around the mark do not count. An answer without the mark may be finished too, and it is
+    /// read the same.
+    pub fn looks_finished(&self, id: &str) -> bool {
+        self.0
+            .participantes
+            .borrow()
+            .get(id)
+            .is_some_and(|p| p.con_marca && p.con_respuesta().is_some())
     }
 
     /// Whether the last text pasted in an id was sent.
@@ -407,25 +544,88 @@ impl Gateway {
         }
     }
 
-    /// Asks every open page how it is doing, all at once; the one that does not answer in 5 s loses its state.
+    /// Turns on or off [`Gateway::freeze`]; it starts on. Turning it off unfreezes every page.
+    pub fn set_freezing(&self, on: bool) {
+        self.0.sin_congelar.set(!on);
+        if !on {
+            let paneles: Vec<_> = self
+                .0
+                .participantes
+                .borrow()
+                .values()
+                .filter_map(|p| p.panel.clone())
+                .collect();
+            paneles.iter().for_each(|p| p.descongelar());
+        }
+    }
+
+    /// Freezes the page of an id, for when the app already has its text and its files: it stays in memory and does not
+    /// reload when it comes back, but it runs nothing and does not repaint, so it costs no processor. Answers whether it is
+    /// frozen: it is not if the page is writing or has yet to answer what was sent, if its files are being saved or if
+    /// [`Gateway::set_freezing`] is off. In a page that only tells the end of an answer by being still, that takes its quiet
+    /// time after the engine first sees the last change: keep calling `poll` until then.
+    ///
+    /// Whatever the engine does in the page unfreezes it first, without the app asking: paste, read, send, bring it to the
+    /// front, focus it, go to an address, reload it. `poll` skips it and keeps its last state. A page that stays on screen
+    /// without any of that does not answer to the person, so bring it to the front before showing it.
+    pub async fn freeze(&self, id: &str) -> Result<bool, Error> {
+        let (panel, spec) = self.abierto(id)?;
+        if panel.congelada() {
+            return Ok(true);
+        }
+        if self.0.sin_congelar.get() || panel.capturando() {
+            return Ok(false);
+        }
+        let (estado, _) = panel.estado(&spec, 0).await?;
+        // Mientras contestaba, la app pudo apagarlo o pedir los archivos.
+        if estado.generating == Some(true)
+            || self.con(id, |p| p.espera_respuesta(estado.answers))
+            || self.0.sin_congelar.get()
+            || panel.capturando()
+        {
+            return Ok(false);
+        }
+        panel.congelar().await
+    }
+
+    /// Whether the page of an id is frozen.
+    pub fn is_frozen(&self, id: &str) -> bool {
+        self.panel(id).is_some_and(|p| p.congelada())
+    }
+
+    /// Asks every open page how it is doing, all at once; the one that does not answer in 5 s loses its state. It leaves
+    /// the frozen ones as they are, with their last state.
     pub async fn poll(&self) {
         let abiertos: Vec<_> = self
             .0
             .participantes
             .borrow()
             .iter()
-            .filter_map(|(id, p)| Some((id.clone(), p.panel.clone()?, p.spec.clone(), p.vuelta)))
+            .filter(|(_, p)| !p.panel.as_ref().is_some_and(|p| p.congelada()))
+            .filter_map(|(id, p)| {
+                Some((
+                    id.clone(),
+                    p.panel.clone()?,
+                    p.spec.clone(),
+                    p.vuelta,
+                    p.marca.clone(),
+                ))
+            })
             .collect();
         todos(
             abiertos
                 .into_iter()
-                .map(|(id, panel, spec, vuelta)| async move {
-                    let estado = panel.estado(&spec).await.ok();
+                .map(|(id, panel, spec, vuelta, marca)| async move {
+                    // El doble de la marca, por los espacios que la página le ponga en medio, y algo de formato detrás.
+                    let cola = match marca.len_utf16() {
+                        0 => 0,
+                        n => 2 * n + 200,
+                    };
+                    let estado = panel.estado(&spec, cola).await.ok();
                     self.con(&id, |p| {
                         // El panel pudo cambiar mientras respondía.
                         if p.panel.as_ref().is_some_and(|q| Rc::ptr_eq(q, &panel)) {
-                            p.estado = estado;
-                            p.vuelta_del_estado = vuelta;
+                            p.anotar(estado, vuelta, &marca);
                         }
                     });
                 }),
@@ -438,7 +638,8 @@ impl Gateway {
         self.0.participantes.borrow().get(id)?.estado.clone()
     }
 
-    /// Whether the page finished an answer to the last text pasted.
+    /// Whether the page seems to have finished an answer to the last text pasted. It is the sign of [`PageState::finished`],
+    /// which can be wrong: the person decides when it is the end.
     pub fn answered(&self, id: &str) -> bool {
         self.0
             .participantes
@@ -447,15 +648,25 @@ impl Gateway {
             .is_some_and(Participante::respondio)
     }
 
-    /// Reads the answers of these ids, all at once; what went wrong with one is in its reading.
+    /// Reads the answers of these ids, all at once; what went wrong with one is in its reading. The mark of
+    /// [`Gateway::expect_mark`] is taken off the end of `text` and `markdown`, and off the end of the message when a canvas or a
+    /// report goes after it; one in the middle stays, and `html` stays as the page gave it.
     pub async fn read(&self, ids: &[String]) -> Vec<(String, Reading)> {
         todos(ids.iter().map(|id| async move {
             let lectura = match self.abierto(id) {
                 Ok((panel, spec)) => {
-                    let mut l = panel.leer(id, &spec).await;
-                    if l.problem.is_none() {
+                    let marca = self.con(id, |p| p.marca.clone());
+                    let mut l = panel.leer(id, &spec, &marca).await;
+                    // Sin una respuesta que leer, los mensajes de la persona siguen ahí y se cuentan igual.
+                    let sin_respuesta = matches!(
+                        &l.problem,
+                        Some(Error::Page { message }) if message == "answer-not-found"
+                    );
+                    if l.problem.is_none() || sin_respuesta {
                         (l.user_messages, l.download_link) = panel.sondear_chat(&spec).await;
                     }
+                    l.text = sin_marca(&l.text, &marca).unwrap_or(l.text);
+                    l.markdown = l.markdown.map(|m| sin_marca(&m, &marca).unwrap_or(m));
                     l
                 }
                 Err(e) => Reading {
@@ -484,6 +695,17 @@ impl Gateway {
         }
         let _turno = Turno(&self.0.archivos);
         panel.capturar_binarios(&spec, folder).await
+    }
+
+    /// Why the page shows no composer, to ask after [`PasteError::NoComposer`]; None if it shows one. It is an
+    /// `Error::Page` with one of these messages: `signed-out`, the page shows the sign that its description gives for a
+    /// closed session (`sinSesion`); `page-changed`, it does not show that sign either; `composer-missing`, the
+    /// description gives no sign, so there is no telling. A page that does not answer gives its own error.
+    pub async fn why_no_composer(&self, id: &str) -> Option<Error> {
+        match self.diagnose(id).await {
+            Ok(d) => codigo_sin_compositor(&d),
+            Err(e) => Some(e),
+        }
     }
 
     /// What the page description finds in the page, to see why something fails. It only reads.
@@ -597,6 +819,52 @@ mod tests {
     }
 
     #[test]
+    fn el_limite_corta_aunque_cada_intento_tarde() {
+        let desde = Instant::now();
+        let r = correr(con_limite(Duration::from_millis(100), async {
+            for _ in 0..INTENTOS_BOTON {
+                // Una página trabada: cada intento se queda esperando.
+                sleep(ENTRE_INTENTOS).await.unwrap();
+            }
+        }));
+        let tardo = desde.elapsed();
+        assert_eq!(r, None);
+        assert!(tardo < Duration::from_secs(1), "{tardo:?}");
+        // Lo que termina antes no espera al límite.
+        let desde = Instant::now();
+        assert_eq!(correr(con_limite(ESPERA_CHAT_NUEVO, async { 7 })), Some(7));
+        assert!(desde.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn mirar_el_compositor_no_se_pasa_de_la_espera() {
+        let espera = Duration::from_millis(100);
+        // Una página trabada: la primera lectura tarda mucho más que la espera.
+        let desde = Instant::now();
+        let r = correr(aparece(espera, async || {
+            sleep(Duration::from_secs(2)).await?;
+            Ok(true)
+        }));
+        let tardo = desde.elapsed();
+        assert!(tardo < Duration::from_secs(1), "{tardo:?}");
+        // No contestó: no se sabe si la sesión está abierta.
+        let vencida = Error::OperationTimeout {
+            operation: "leerCompositor".into(),
+            wait: espera,
+        };
+        assert_eq!(r, Err(vencida));
+        // Contestó que no lo muestra, y sigue sin mostrarlo.
+        assert_eq!(correr(aparece(espera, async || Ok(false))), Ok(false));
+        assert_eq!(correr(aparece(espera, async || Ok(true))), Ok(true));
+        // Sin espera, una página de verdad no alcanza a contestar.
+        let r = correr(aparece(Duration::ZERO, async || {
+            sleep(Duration::from_millis(50)).await?;
+            Ok(true)
+        }));
+        assert!(matches!(r, Err(Error::OperationTimeout { .. })), "{r:?}");
+    }
+
+    #[test]
     fn an_id_without_an_open_panel_says_so_everywhere() {
         let g = Gateway::new(r#"{"specs":{"x":{"a":1}}}"#);
         let ids = vec!["x".to_string(), "otro".to_string()];
@@ -605,7 +873,10 @@ mod tests {
         correr(async move {
             assert_eq!(h.composer("x").await, Err(Error::PanelClosed));
             assert_eq!(h.new_chat("x").await, Err(Error::PanelClosed));
+            assert_eq!(h.why_no_composer("x").await, Some(Error::PanelClosed));
             assert_eq!(h.attach("x", &[]).await, Err(Error::PanelClosed));
+            assert_eq!(h.freeze("x").await, Err(Error::PanelClosed));
+            assert!(!h.is_frozen("x"));
             let r = h.paste(&[("x".into(), "a".into())], Duration::ZERO).await;
             assert_eq!(r[0].1, Err(PasteError::Failed(Error::PanelClosed)));
             let l = h.read(&i).await;
@@ -622,6 +893,32 @@ mod tests {
         });
         assert!(!g.is_sent("x"));
         assert!(g.panel("x").is_none());
+    }
+
+    #[test]
+    fn a_page_that_has_yet_to_answer_is_not_frozen() {
+        let mut p = Participante::default();
+        assert!(!p.espera_respuesta(0), "sin nada pegado");
+        p.pegar(Pegado {
+            texto: "b".into(),
+            mensajes: 2,
+            respuestas: 1,
+            saltos_cambiados: false,
+        });
+        assert!(!p.espera_respuesta(1), "pegado y sin enviar");
+        p.enviado = true;
+        assert!(p.espera_respuesta(1));
+        assert!(!p.espera_respuesta(2), "ya contesta");
+        // Contestó, y después la persona abrió un chat más corto.
+        let estado = PageState {
+            generating: None,
+            finished: None,
+            zoom: None,
+            messages: 3,
+            answers: 2,
+        };
+        p.anotar(Some((estado, Text::default())), p.vuelta, &Text::default());
+        assert!(!p.espera_respuesta(0));
     }
 
     #[test]
@@ -645,6 +942,7 @@ mod tests {
                 texto: "b".into(),
                 mensajes: 2,
                 respuestas: 1,
+                saltos_cambiados: true,
             })
         });
         assert_eq!(destinos(&g), ["x"]);
@@ -664,6 +962,34 @@ mod tests {
     }
 
     #[test]
+    fn changed_line_breaks_are_told_and_the_text_can_still_be_sent() {
+        let g = Gateway::new("{}");
+        assert_eq!(g.paste_notice("x"), None);
+        let pegar = |saltos_cambiados| {
+            g.con("x", |p| {
+                p.pegar(Pegado {
+                    texto: "a b".into(),
+                    mensajes: 0,
+                    respuestas: 0,
+                    saltos_cambiados,
+                })
+            })
+        };
+        pegar(true);
+        let aviso = Error::Page {
+            message: "line-breaks-changed".into(),
+        };
+        assert_eq!(g.paste_notice("x"), Some(aviso));
+        let h = g.clone();
+        correr(async move {
+            let p = h.prepare_send(&["x".into()], Chat::New).await;
+            assert_eq!(p.destinations(), ["x"]);
+        });
+        pegar(false);
+        assert_eq!(g.paste_notice("x"), None);
+    }
+
+    #[test]
     fn answered_needs_a_finished_answer_after_the_last_paste() {
         let mut p = Participante {
             estado: Some(estado(Some(Finish::Seen), 1)),
@@ -674,6 +1000,7 @@ mod tests {
             texto: "a".into(),
             mensajes: 2,
             respuestas: 1,
+            saltos_cambiados: false,
         });
         p.estado = Some(estado(Some(Finish::Seen), 2));
         assert!(!p.respondio(), "ese estado se pidió antes de pegar");
@@ -683,6 +1010,76 @@ mod tests {
         assert!(!p.respondio(), "es la respuesta de antes");
         p.estado = Some(estado(None, 2));
         assert!(!p.respondio(), "todavía escribe");
+    }
+
+    #[test]
+    fn the_mark_counts_only_in_an_answer_to_the_last_paste() {
+        let g = Gateway::new("{}");
+        let marca = Text::from("[[FIN]]");
+        let pegar = || {
+            g.con("x", |p| {
+                p.pegar(Pegado {
+                    texto: "a".into(),
+                    mensajes: 2,
+                    respuestas: 1,
+                    saltos_cambiados: false,
+                })
+            })
+        };
+        // Lo que hace poll cuando la página contesta.
+        let contesta = |respuestas, cola: &str, marca: &Text| {
+            g.con("x", |p| {
+                p.anotar(
+                    Some((estado(None, respuestas), cola.into())),
+                    p.vuelta,
+                    marca,
+                )
+            });
+            g.looks_finished("x")
+        };
+        g.expect_mark("x", &marca);
+        assert!(!contesta(2, "ya [[FIN]]", &marca), "no se pegó nada");
+        pegar();
+        assert!(!g.looks_finished("x"), "ese estado se pidió antes de pegar");
+        assert!(
+            !contesta(1, "ya [[FIN]]", &marca),
+            "es la respuesta de antes"
+        );
+        assert!(!contesta(2, "[[FIN]] y sigue", &marca), "está en medio");
+        assert!(
+            contesta(2, "ya [[FIN]]", &marca),
+            "aunque no haya otra señal del fin"
+        );
+        assert!(!g.answered("x"), "la otra señal no cambia");
+        pegar();
+        assert!(!g.looks_finished("x"));
+        assert!(contesta(2, "ya [[FIN]]", &marca));
+        // Otra marca: lo que se miró con la de antes ya no vale, tampoco si la respuesta estaba en camino.
+        g.expect_mark("x", &"OTRA".into());
+        assert!(!g.looks_finished("x"));
+        assert!(!contesta(2, "ya [[FIN]]", &marca));
+        assert!(contesta(2, "ya OTRA", &"OTRA".into()));
+        g.expect_mark("x", &"".into());
+        assert!(!contesta(2, "ya OTRA", &"".into()));
+        g.expect_mark("x", &marca);
+        g.forget("x");
+        pegar();
+        assert!(!contesta(2, "ya [[FIN]]", &"".into()));
+    }
+
+    #[test]
+    fn the_cause_of_a_missing_composer_is_a_page_code() {
+        let causa = |d: &str| codigo_sin_compositor(&crate::json::parse(d).unwrap());
+        let error = |message: &str| {
+            Some(Error::Page {
+                message: message.into(),
+            })
+        };
+        assert_eq!(
+            causa(r#"{"url":"x","sinCompositor":"signed-out"}"#),
+            error("signed-out")
+        );
+        assert_eq!(causa(r#"{"url":"x","sinCompositor":null}"#), None);
     }
 
     #[test]
@@ -725,5 +1122,29 @@ mod tests {
         assert_eq!(url("y"), "about:blank");
         g.set_spec("y", r#"{"newConversationUrl":"https://y.test/"}"#);
         assert_eq!(url("y"), "https://y.test/");
+    }
+
+    #[test]
+    fn new_descriptions_replace_the_old_ones_only_if_they_are_right() {
+        let g = Gateway::new(specs::SPECS);
+        g.set_spec("propia", r#"{"newConversationUrl":"https://propia.test/"}"#);
+        g.remember_pasted("grok", &"a".into());
+        g.con("grok", |p| p.enviado = true);
+        let url = |id: &str| g.con(id, |p| p.spec.url());
+        // Lo que tiene en la mano una operación que ya empezó.
+        let en_curso = g.con("grok", |p| p.spec.clone());
+        let nuevas = specs::SPECS.replace("https://grok.com/", "https://grok.test/");
+        // Una sola mal hecha, aunque las demás estén bien, y no cambia ninguna.
+        let mala = nuevas.replace("https://claude.ai/new", "http://claude.ai/new");
+        let error = Error::Page {
+            message: "specs-invalid:claude:newConversationUrl".into(),
+        };
+        assert_eq!(g.update_specs(&mala), Err(error));
+        assert_eq!(url("grok"), "https://grok.com/");
+        assert_eq!(g.update_specs(&nuevas), Ok(()));
+        assert_eq!(url("grok"), "https://grok.test/");
+        assert_eq!(url("propia"), "https://propia.test/");
+        assert_eq!(en_curso.url(), "https://grok.com/");
+        assert!(g.is_sent("grok") && g.con("grok", |p| p.pegado.is_some()));
     }
 }

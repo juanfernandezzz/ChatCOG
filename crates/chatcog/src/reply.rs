@@ -140,6 +140,14 @@ static RELOJ: Mutex<Reloj> = Mutex::new(Reloj {
 });
 static AVISO: Condvar = Condvar::new();
 
+/// El momento de dentro de `d`. Una espera que no cabe en el reloj, como Duration::MAX, queda en 136 años.
+pub(crate) fn dentro_de(d: Duration) -> Instant {
+    let ahora = Instant::now();
+    ahora
+        .checked_add(d)
+        .unwrap_or_else(|| ahora + Duration::from_secs(u32::MAX.into()))
+}
+
 fn programar(en: Duration, accion: impl FnOnce() + Send + 'static) {
     let mut g = RELOJ.lock().unwrap_or_else(|p| p.into_inner());
     if g.hilo.is_none() {
@@ -155,7 +163,7 @@ fn programar(en: Duration, accion: impl FnOnce() + Send + 'static) {
     let orden = g.orden;
     g.orden += 1;
     g.alarmas.push(Alarma {
-        cuando: Instant::now() + en,
+        cuando: dentro_de(en),
         orden,
         accion: Box::new(accion),
     });
@@ -300,6 +308,17 @@ mod pruebas {
         assert_eq!(esperar_en_el_hilo(sleep(Duration::from_millis(50))), Ok(()));
         let ms = inicio.elapsed().as_millis();
         assert!((40..1000).contains(&ms), "la pausa de 50 ms tardó {ms} ms");
+    }
+
+    #[test]
+    fn una_espera_sin_fin_no_termina_el_programa() {
+        let _nunca = sleep(Duration::MAX);
+        let (enviar, respuesta) = channel::<u32>();
+        let respuesta = respuesta.with_timeout(Duration::MAX, Error::NoHost);
+        enviar.send(7);
+        assert_eq!(esperar_en_el_hilo(respuesta), Ok(7));
+        // Las demás esperas siguen venciendo.
+        assert_eq!(esperar_en_el_hilo(sleep(Duration::from_millis(5))), Ok(()));
     }
 
     #[test]

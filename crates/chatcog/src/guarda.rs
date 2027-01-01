@@ -100,14 +100,64 @@ fn solo_estas_funciones_corren_algo_en_una_pagina() {
             "pedir_al_script"
         ]
     );
+    // Sin descongelar, solo el sondeo.
+    assert_eq!(quien(&c, "evaluar("), ["ejecutar_o", "pedir_al_script"]);
     assert_eq!(
         quien(&c, "pedir_a_devtools("),
         ["devtools", "borrar_sitio", "adjuntar"]
     );
-    assert_eq!(quien(&c, "evaluate_script"), ["ejecutar_o"]);
+    assert_eq!(quien(&c, "evaluate_script"), ["evaluar"]);
     assert_eq!(quien(&c, "ExecuteScript("), ["ejecutar_en_iframe"]);
-    assert_eq!(quien(&c, "CallDevToolsProtocolMethod("), ["devtools"]);
+    // Congelar y descongelar son el mismo método de DevTools, con un solo parámetro cada uno.
+    assert_eq!(
+        quien(&c, "windows::devtools("),
+        ["pedir_a_devtools", "congelar"]
+    );
+    assert_eq!(
+        quien(&c, "CallDevToolsProtocolMethod("),
+        ["devtools", "descongelar"]
+    );
     assert_eq!(quien(&c, "SendInput("), ["teclado"]);
+}
+
+#[test]
+fn toda_operacion_sobre_una_pagina_la_descongela_primero() {
+    let c = codigo();
+    let panel = de(&c, "panel.rs");
+    let solo_panel = [("panel.rs".to_string(), panel.to_string())];
+    // Estas no le piden nada a la página: la ubican, dicen algo del navegador o son el congelado mismo.
+    let aparte = [
+        "set_rect",
+        "en_pagina_de_prueba",
+        "evaluar",
+        "browser_version",
+        "browser_command_line",
+        "profile",
+        "zoom_keys_enabled",
+        "move_out",
+        "congelar",
+        "descongelar",
+        "vista",
+    ];
+    let mut usan = quien(&solo_panel, "self.webview");
+    usan.extend(quien(&solo_panel, ".webview\n"));
+    usan.extend(quien(&solo_panel, "&self.marcos"));
+    // Traer al frente solo mueve la ventana, y por eso no nombra a la página.
+    usan.push("bring_to_front");
+    usan.retain(|f| !aparte.contains(f));
+    for f in &usan {
+        let cuerpo = cuerpo(panel, &format!("fn {f}("));
+        let antes = cuerpo.find("self.descongelar();").unwrap_or(usize::MAX);
+        let toca = ["self.webview", "&self.marcos", "self.contenedor"];
+        let primero = toca.iter().filter_map(|t| cuerpo.find(t)).min();
+        assert!(primero.is_some_and(|p| antes < p), "{f}");
+    }
+    for f in ["navigate", "reload", "focus", "preview", "pedir_a_devtools"] {
+        assert!(usan.contains(&f), "{f}: {usan:?}");
+    }
+    // El resto pasa por ejecutar_o, que descongela; el sondeo no.
+    assert!(cuerpo(panel, "fn ejecutar_o(").contains("self.descongelar();"));
+    assert!(cuerpo(panel, "async fn pedir_al_script(").contains(r#"if op == "estado" {"#));
 }
 
 #[test]
@@ -131,7 +181,7 @@ fn un_pending_send_no_se_copia_ni_se_construye_fuera() {
 fn el_motor_solo_pide_operaciones_permitidas() {
     let c = codigo();
     let panel = de(&c, "panel.rs");
-    let lista = panel.split_once("OPERACIONES: [&str; 7] = [").unwrap().1;
+    let lista = panel.split_once("OPERACIONES: [&str; 6] = [").unwrap().1;
     let operaciones: Vec<&str> = lista
         .split("];")
         .next()

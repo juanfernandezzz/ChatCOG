@@ -1,14 +1,18 @@
 [package]
 name = "chatcog-verified"
-description = "The part of ChatCOG that is proved with Verus"
+description = "The function with which ChatCOG joins the answers into one text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# Only to prove it: what depends on this crate does not load Verus. vstd is the one of the Verus release in ci.yml.
+[features]
+proof = ["dep:vstd"]
+
 [dependencies]
-vstd = "=0.0.0-2026-12-20-0236"
+vstd = { version = "=0.0.0-2026-12-20-0236", optional = true }
 
 [package.metadata.verus]
 verify = true

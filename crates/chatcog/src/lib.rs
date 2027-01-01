@@ -7,6 +7,8 @@ mod gateway;
 #[cfg(test)]
 mod guarda;
 pub mod json;
+#[cfg(any(windows, test))]
+mod marca;
 #[cfg(windows)]
 mod panel;
 mod reply;

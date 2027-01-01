@@ -38,11 +38,13 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, COREWEBVIEW2_DOWNLOAD_STATE,
     COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
     COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW, COREWEBVIEW2_KEY_EVENT_KIND,
-    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_PERMISSION_KIND,
-    COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
-    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
-    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED, ICoreWebView2_3, ICoreWebView2_4,
-    ICoreWebView2_13, ICoreWebView2Frame2, ICoreWebView2PermissionRequestedEventArgs3,
+    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
+    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
+    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PROCESS_FAILED_KIND,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED, COREWEBVIEW2_WEB_ERROR_STATUS,
+    ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_13, ICoreWebView2Frame2,
+    ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2PermissionRequestedEventArgs3,
     ICoreWebView2Profile2,
 };
 use webview2_com::{
@@ -65,7 +67,7 @@ use crate::error::Error;
 use crate::panel::Navegaciones;
 use crate::reply::{Reply, channel};
 
-/// Los contadores, con el id de cada navegación para que `navegar` espere la suya.
+/// Los contadores, con el id de cada navegación para que `navigate` espere la suya.
 pub(crate) fn seguir_navegaciones(
     webview: &WebView,
     nav: &Rc<RefCell<Navegaciones>>,
@@ -110,7 +112,24 @@ pub(crate) fn seguir_navegaciones(
         unsafe { args.NavigationId(&mut id)? };
         let avisar = n.borrow_mut().termino(id);
         if let Some(e) = avisar {
-            e.send(());
+            // Si algo de esto no se puede leer, la carga cuenta como buena.
+            let (mut exito, mut causa) = (BOOL(1), COREWEBVIEW2_WEB_ERROR_STATUS::default());
+            let http = args
+                .cast::<ICoreWebView2NavigationCompletedEventArgs2>()
+                .and_then(|a| {
+                    let mut http = 0;
+                    // SAFETY: args es válido mientras dura el evento y los punteros son variables locales.
+                    unsafe {
+                        args.IsSuccess(&mut exito)?;
+                        args.WebErrorStatus(&mut causa)?;
+                        a.HttpStatusCode(&mut http)?;
+                    }
+                    Ok(http)
+                });
+            match crate::panel::fallo_de_carga(exito.as_bool(), causa.0, http.ok()) {
+                Some(error) => e.fail(error),
+                None => e.send(()),
+            }
         }
         Ok(())
     }));
@@ -123,9 +142,8 @@ pub(crate) fn seguir_navegaciones(
     .map_err(Error::system)
 }
 
-/// Cada ProcessFailed se avisa con su tipo. Si cayó el proceso de la página, se recarga como
-/// «Recargar la página» si terminó el proceso de la página (UNRESPONSIVE solo se anota); si cayó el
-/// del navegador, el panel queda marcado para crearlo de nuevo.
+/// Cada ProcessFailed se avisa con su tipo. Si terminó el proceso de la página, se recarga; si cayó el del navegador, el
+/// panel queda marcado para crearlo de nuevo.
 pub(crate) fn al_fallar(
     webview: &WebView,
     aviso: Option<crate::panel::AlFallar>,
@@ -145,12 +163,16 @@ pub(crate) fn al_fallar(
         // Una página que tarda (UNRESPONSIVE) no se recarga sola; perdería el borrador.
         if tipo == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
             caidas.renderer.set(caidas.renderer.get() + 1);
+            if caidas.congelada.replace(false) {
+                caidas.por_mostrar.set(true);
+            }
             if let Some(v) = vista {
                 // SAFETY: la vista que manda el evento es válida mientras dura el evento.
                 unsafe { v.Reload()? };
             }
         } else if tipo == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
             caidas.navegador.set(true);
+            caidas.congelada.set(false);
         }
         Ok(())
     }));
@@ -866,6 +888,40 @@ pub(crate) fn devtools(
         message: e.to_string(),
     })?;
     Ok(respuesta)
+}
+
+/// Vuelve a poner en marcha una página congelada. Chromium la oculta al congelarla y no la vuelve a mostrar al activarla:
+/// así sus relojes andan, pero no dibuja. Ocultar y mostrar el panel la deja como estaba; uno que la app ocultó sigue así.
+/// Al ocultarlo pierde el teclado, y si lo tenía se le devuelve.
+pub(crate) fn descongelar(webview: &WebView) -> Result<(), Error> {
+    let control = webview.controller();
+    let listo = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, _| {
+        let (mut visible, mut ventana) = (BOOL::default(), HWND::default());
+        // SAFETY: el controlador es un objeto COM propio; si el panel ya se cerró, contesta un error.
+        unsafe {
+            if control.IsVisible(&mut visible).is_ok() && visible.as_bool() {
+                let teclado =
+                    control.ParentWindow(&mut ventana).is_ok() && con_teclado(ventana.0 as isize);
+                let _ = control.SetIsVisible(false);
+                let _ = control.SetIsVisible(true);
+                if teclado {
+                    let _ = control.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                }
+            }
+        }
+        Ok(())
+    }));
+    // SAFETY: los HSTRING viven durante la llamada; la vista es válida mientras viva el webview.
+    unsafe {
+        webview.webview().CallDevToolsProtocolMethod(
+            &HSTRING::from("Page.setWebLifecycleState"),
+            &HSTRING::from(r#"{"state":"active"}"#),
+            &listo,
+        )
+    }
+    .map_err(|e| Error::DevToolsCall {
+        message: e.to_string(),
+    })
 }
 
 pub(crate) fn capturar_vista(webview: &WebView) -> Result<Reply<Vec<u8>>, Error> {

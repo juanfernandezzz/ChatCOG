@@ -28,9 +28,15 @@ ChatCOG (Coordinated Output Gateway) es un motor en Rust que maneja las páginas
 ## Código
 
 - Lo público va en inglés, con una línea `///` que diga qué hace. Los comentarios y los nombres privados van en español.
-- `crates/chatcog-verified` se demuestra con Verus y compila con cargo normal. No lleva assume, admit ni external_body. Su versión de vstd es la de la release de Verus del CI, y una app que también use vstd tiene que fijar la misma: se sube en los dos lados a la vez.
-- Una dependencia nueva es una decisión y se informa.
-- El ejemplo del README se compila en el CI como doctest.
+- `crates/chatcog-verified` se demuestra con Verus y compila con cargo normal. No lleva assume, admit ni external_body. Verus es parte de cómo se programa, no del motor: entra solo con la feature `proof`, que usa el CI, y una app no lo descarga. La versión de vstd es la de la release de Verus que fija `ci.yml`: se suben juntas.
+- Una dependencia nueva es una decisión y se informa. Una actualización entra si arregla una vulnerabilidad conocida: el job `linux` las busca en `Cargo.lock`, y para verlas antes, `cargo audit`.
+- La versión de Rust se fija solo en `rust-toolchain.toml`, y no obliga a las apps. Se sube en un PR propio: se cambia el número y los cuatro checks tienen que pasar. Verus usa la que pide su release, en `ci.yml`.
+- Los ejemplos del README se compilan en el CI como doctests. Una función pública nueva lleva ahí qué hace el motor, qué pone la app y un ejemplo.
+- `Error`, `PasteError` y `PageState` son públicos y las apps los comparan o los arman enteros: una causa nueva es un código en `Error::Page`, en minúsculas y con guiones, y va en la tabla de códigos del README.
+- `Reading::text` no cambia ni un byte: las apps lo guardan y lo comparan. Lo que le falte va en `markdown`, que sale de la misma copia (`page/markdown.js`).
+- Un campo nuevo de `specs.json` que use el motor se agrega también a `CAMPOS`, en `specs.rs`, con su forma. No se inventa un selector: se mide en la página real.
+- En una página congelada no andan los relojes, y un pedido que espera uno se cuelga. Toda función de `Panel` que toque la página llama antes a `descongelar`; solo el sondeo no. Lo vigila la guarda.
+- La señal del fin de una respuesta puede fallar, con o sin la marca: decide la persona, y nada en el motor impide leer.
 
 ## Comprobaciones
 
@@ -38,6 +44,7 @@ ChatCOG (Coordinated Output Gateway) es un motor en Rust que maneja las páginas
 - Un cambio de comportamiento muestra su prueba en rojo antes y en verde después. Relanzar una prueba hasta que pase no es un arreglo.
 - En la máquina de Juan: solo `cargo check`, `cargo test -p chatcog-verified` y `cargo test -p chatcog --lib --test tasks`, una compilación a la vez, con `CARGO_TARGET_DIR=C:\cc-target\cog`. Lo que abre ventanas, clippy y Verus se confirman en el CI.
 - En la nube: fmt, clippy y las pruebas que compilan en Linux, antes de subir. Un panel abierto solo existe en Windows: lo confirma el CI.
+- Los scripts de página se prueban en Linux, en un Chrome sin ventana y con páginas inventadas: `cargo test -p chatcog --test pages`. Usa `google-chrome`, o el navegador que diga `CHROME`. Un cambio en `crates/chatcog/page` lleva ahí su prueba.
 - Después de cada push esperas la corrida y no sigues hasta que termine. En la máquina de Juan lo hace el hook `scripts/hooks/tras-push.ps1`; en la nube los hooks no corren y la esperas tú. Si falla, lees el resumen, nunca el log completo. Si el mismo error vuelve tres veces, paras y reportas.
 
 ## Git y versiones

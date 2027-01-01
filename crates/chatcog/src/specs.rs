@@ -1,26 +1,293 @@
 //! What the engine knows about each provider's page. A description is data: selectors, limits and the address of a
 //! new chat. Every function takes the text of a `specs.json`, either [`SPECS`] or one the app loaded.
 
-use crate::Text;
 use crate::json::{self, Value};
+use crate::{Error, Text};
 
 /// The descriptions that ship with the engine.
 pub const SPECS: &str = include_str!("../specs.json");
 
-/// The `specs.json` of a folder, or None if it is missing, unreadable or not a JSON object.
+/// Checks a whole `specs.json` before using it: the fields that every page needs, the type of each field that the engine
+/// reads, the values it knows for each `kind`, `pick` and `escritura`, and that the addresses are `https:`. The first
+/// problem is an `Error::Page` with the message `specs-invalid:<id>:<field>`, as in
+/// `specs-invalid:chatgpt:composer.selector`; without an id when it is of the whole file (`specs-invalid::json` or
+/// `specs-invalid::specs`). A field that the engine does not know is not a problem. Whether a selector is well written and
+/// finds something, only the page can tell.
+pub fn check(specs: &str) -> Result<(), Error> {
+    let error = |id: &str, campo: &str| Error::Page {
+        message: format!("specs-invalid:{id}:{campo}"),
+    };
+    let v = json::parse(sin_bom(specs)).ok_or_else(|| error("", "json"))?;
+    let Some(Value::Object(todas)) = campo(&v, "specs") else {
+        return Err(error("", "specs"));
+    };
+    todas.iter().try_for_each(|(id, spec)| {
+        revisar(spec, CAMPOS, "")
+            .and_then(|()| revisar_juntos(spec))
+            .map_err(|campo| error(&id.to_string_lossy(), &campo))
+    })
+}
+
+/// Lo que puede haber en un campo que el motor usa.
+enum Forma {
+    /// Un texto que no está en blanco: un selector, un nombre, un código.
+    Texto,
+    Entero,
+    /// Una lista de textos.
+    Textos,
+    /// Uno de estos textos.
+    Uno(&'static [&'static str]),
+    /// Una dirección `https:` con su host.
+    Https,
+    Objeto(&'static [Campo]),
+    /// Una lista de objetos.
+    Objetos(&'static [Campo]),
+}
+
+/// El nombre de un campo, si tiene que estar y lo que lleva.
+type Campo = (&'static str, bool, Forma);
+
+const SI: bool = true;
+const NO: bool = false;
+const SELECTOR: &[Campo] = &[("selector", SI, Forma::Texto)];
+
+/// Los campos que leen el motor y sus scripts de página.
+const CAMPOS: &[Campo] = {
+    use Forma::*;
+    &[
+        ("newConversationUrl", SI, Https),
+        (
+            "composer",
+            SI,
+            Objeto(&[
+                ("selector", SI, Texto),
+                ("kind", SI, Uno(&["textarea", "contenteditable"])),
+            ]),
+        ),
+        (
+            "escritura",
+            NO,
+            Uno(&["lineaParrafo", "insertText", "pegado"]),
+        ),
+        (
+            "submit",
+            SI,
+            Objeto(&[
+                ("kind", SI, Uno(&["click", "key"])),
+                ("selector", NO, Texto),
+                ("key", NO, Texto),
+            ]),
+        ),
+        (
+            "assistantMessage",
+            SI,
+            Objeto(&[
+                ("selector", SI, Texto),
+                ("pick", NO, Uno(&["last", "first", "todosDesdeUsuario"])),
+                ("exclude", NO, Textos),
+            ]),
+        ),
+        (
+            "userMessage",
+            NO,
+            Objeto(&[
+                ("selector", SI, Texto),
+                ("pick", NO, Uno(&["last", "first"])),
+            ]),
+        ),
+        (
+            "completion",
+            SI,
+            Objeto(&[
+                ("kind", SI, Uno(&["element-gone", "quiescence"])),
+                ("selector", NO, Texto),
+                ("quiescenceMs", NO, Entero),
+            ]),
+        ),
+        (
+            "timeouts",
+            NO,
+            Objeto(&[("composerMs", NO, Entero), ("submitReadyMs", NO, Entero)]),
+        ),
+        ("sinSesion", NO, Objeto(SELECTOR)),
+        ("modelLabel", NO, Objeto(SELECTOR)),
+        ("nuevaConversacion", NO, Objeto(&[("boton", SI, Texto)])),
+        (
+            "antesDeEnviar",
+            NO,
+            Objeto(&[("selector", SI, Texto), ("esperaMs", NO, Entero)]),
+        ),
+        (
+            "bloquesSvg",
+            NO,
+            Objeto(&[("selector", SI, Texto), ("atributo", SI, Texto)]),
+        ),
+        ("fallaDeCarga", NO, Texto),
+        (
+            "informeEnIframe",
+            NO,
+            Objeto(&[
+                ("turno", SI, Texto),
+                ("iframe", SI, Texto),
+                ("frameUrl", SI, Texto),
+                ("contenido", SI, Texto),
+            ]),
+        ),
+        (
+            "canvas",
+            NO,
+            Objeto(&[
+                ("mensaje", SI, Texto),
+                ("abrir", SI, Texto),
+                ("contenido", SI, Texto),
+                ("cerrar", SI, Texto),
+            ]),
+        ),
+        (
+            "archivos",
+            NO,
+            Objeto(&[
+                ("tarjeta", SI, Texto),
+                ("titulo", SI, Texto),
+                ("iframe", SI, Texto),
+                ("contenido", SI, Texto),
+            ]),
+        ),
+        (
+            "fuentes",
+            NO,
+            Objeto(&[
+                ("abrir", SI, Texto),
+                ("enlaces", SI, Texto),
+                ("cerrar", NO, Texto),
+            ]),
+        ),
+        (
+            "binarios",
+            NO,
+            Objeto(&[
+                ("turno", NO, Texto),
+                ("imagenes", NO, Texto),
+                (
+                    "descargas",
+                    NO,
+                    Objetos(&[
+                        ("boton", SI, Texto),
+                        ("texto", NO, Texto),
+                        ("abrirAntes", NO, Texto),
+                        ("pasos", NO, Textos),
+                        ("cerrarDespues", NO, Texto),
+                    ]),
+                ),
+            ]),
+        ),
+        (
+            "adjuntos",
+            NO,
+            Objeto(&[
+                ("maximo", NO, Entero),
+                ("rechaza", NO, Textos),
+                ("rechazaConBusqueda", NO, Textos),
+                ("acepta", NO, Textos),
+                ("motivo", NO, Texto),
+            ]),
+        ),
+        ("limiteMensaje", NO, Entero),
+        ("limiteArchivoBytes", NO, Entero),
+    ]
+};
+
+/// Revisa un objeto; el error es la ruta del primer campo que no está bien, con `antes` delante.
+fn revisar(v: &Value, campos: &[Campo], antes: &str) -> Result<(), String> {
+    if !matches!(v, Value::Object(_)) {
+        return Err(antes.trim_end_matches('.').into());
+    }
+    for (nombre, obligatorio, forma) in campos {
+        let ruta = format!("{antes}{nombre}");
+        // Un null vale lo mismo que no estar, como lo leen los scripts de página.
+        let Some(v) = campo(v, nombre).filter(|v| **v != Value::Null) else {
+            if *obligatorio {
+                return Err(ruta);
+            }
+            continue;
+        };
+        let con_texto = |v: &Value| texto(v).is_some_and(|t| !t.trim().is_empty());
+        let bien = match forma {
+            Forma::Texto => con_texto(v),
+            Forma::Entero => entero(v).is_some(),
+            Forma::Textos => matches!(v, Value::List(l) if l.iter().all(con_texto)),
+            Forma::Uno(valores) => texto(v).is_some_and(|t| valores.contains(&t.as_str())),
+            Forma::Https => texto(v).is_some_and(|t| es_https(&t)),
+            Forma::Objeto(campos) => {
+                revisar(v, campos, &format!("{ruta}."))?;
+                true
+            }
+            Forma::Objetos(campos) => match v {
+                Value::List(l) => {
+                    for (i, v) in l.iter().enumerate() {
+                        revisar(v, campos, &format!("{ruta}[{i}]."))?;
+                    }
+                    true
+                }
+                _ => false,
+            },
+        };
+        if !bien {
+            return Err(ruta);
+        }
+    }
+    Ok(())
+}
+
+/// Lo que falta según el valor de otro campo.
+fn revisar_juntos(spec: &Value) -> Result<(), String> {
+    for (cuando, valor, falta) in [
+        ("submit.kind", "click", "submit.selector"),
+        ("completion.kind", "element-gone", "completion.selector"),
+        ("completion.kind", "quiescence", "completion.quiescenceMs"),
+        (
+            "assistantMessage.pick",
+            "todosDesdeUsuario",
+            "userMessage.selector",
+        ),
+    ] {
+        let en = |ruta: &str| {
+            let v = ruta.split('.').try_fold(spec, campo)?;
+            (*v != Value::Null).then_some(v)
+        };
+        if en(cuando).and_then(texto).as_deref() == Some(valor) && en(falta).is_none() {
+            return Err(falta.into());
+        }
+    }
+    Ok(())
+}
+
+fn es_https(url: &str) -> bool {
+    url.split_once("://").is_some_and(|(esquema, resto)| {
+        let host = resto.split(['/', '?', '#']).next().unwrap_or_default();
+        esquema.eq_ignore_ascii_case("https")
+            && !host.is_empty()
+            && !url.contains(char::is_whitespace)
+    })
+}
+
+/// The `specs.json` of a folder, or None if it is missing, unreadable or not right for [`check`].
 pub fn from_folder(folder: &std::path::Path) -> Option<String> {
     let texto = std::fs::read_to_string(folder.join("specs.json")).ok()?;
-    // Un archivo guardado en Windows puede traer la marca de orden de bytes.
-    let texto = texto
-        .strip_prefix('\u{feff}')
-        .map(str::to_string)
-        .unwrap_or(texto);
-    matches!(json::parse(&texto), Some(Value::Object(_))).then_some(texto)
+    check(&texto).is_ok().then(|| sin_bom(&texto).into())
+}
+
+/// Un archivo guardado en Windows puede traer la marca de orden de bytes.
+fn sin_bom(texto: &str) -> &str {
+    texto.strip_prefix('\u{feff}').unwrap_or(texto)
 }
 
 /// Every description with its id, in the order of the file.
 pub fn all(specs: &str) -> Vec<(Text, Value)> {
-    match json::parse(specs).as_ref().and_then(|v| campo(v, "specs")) {
+    match json::parse(sin_bom(specs))
+        .as_ref()
+        .and_then(|v| campo(v, "specs"))
+    {
         Some(Value::Object(s)) => s.clone(),
         _ => Vec::new(),
     }
@@ -171,7 +438,73 @@ mod pruebas {
         assert_eq!(from_folder(&d), None);
         std::fs::write(d.join("specs.json"), r#"{"specs":{}}"#).unwrap();
         assert_eq!(from_folder(&d).as_deref(), Some(r#"{"specs":{}}"#));
+        std::fs::write(d.join("specs.json"), r#"{"specs":{"x":{}}}"#).unwrap();
+        assert_eq!(from_folder(&d), None, "una descripción sin sus campos");
+        std::fs::write(d.join("specs.json"), SPECS).unwrap();
+        assert!(from_folder(&d).is_some());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn una_descripcion_mal_hecha_dice_donde() {
+        // La marca de orden de bytes de un archivo guardado en Windows no es un problema.
+        assert_eq!(check(&format!("\u{feff}{SPECS}")), Ok(()));
+        assert_eq!(check(SPECS), Ok(()));
+        let problema = |specs: &str| match check(specs) {
+            Err(Error::Page { message }) => message,
+            otro => format!("{otro:?}"),
+        };
+        for (specs, dice) in [
+            ("{no es json", "specs-invalid::json"),
+            ("[1]", "specs-invalid::specs"),
+            (r#"{"specs":[]}"#, "specs-invalid::specs"),
+            (r#"{"specs":{"x":1}}"#, "specs-invalid:x:"),
+            (
+                r#"{"specs":{"x":{}}}"#,
+                "specs-invalid:x:newConversationUrl",
+            ),
+        ] {
+            assert_eq!(problema(specs), dice, "{specs}");
+        }
+        // Una que está bien, y la misma con un solo cambio.
+        let buena = r##"{"specs":{"x":{"newConversationUrl":"https://x.test/","composer":{"selector":"#c","kind":"textarea"},"submit":{"kind":"click","selector":"#b"},"assistantMessage":{"selector":".a","pick":"last"},"completion":{"kind":"quiescence","quiescenceMs":1500},"binarios":{"descargas":[{"boton":"b"}]},"canvas":null,"campoNuevo":{"a":[1]}}}}"##;
+        assert_eq!(check(buena), Ok(()));
+        for (de, a, campo) in [
+            ("https://x.test/", "http://x.test/", "newConversationUrl"),
+            ("https://x.test/", "https:///a", "newConversationUrl"),
+            ("\"#c\"", "3", "composer.selector"),
+            ("\"#c\"", "\" \"", "composer.selector"),
+            ("textarea", "input", "composer.kind"),
+            ("\"kind\":\"click\",", "", "submit.kind"),
+            (",\"selector\":\"#b\"", "", "submit.selector"),
+            ("\"last\"", "\"ultimo\"", "assistantMessage.pick"),
+            ("\"last\"", "\"todosDesdeUsuario\"", "userMessage.selector"),
+            ("quiescence\"", "element-gone\"", "completion.selector"),
+            (",\"quiescenceMs\":1500", "", "completion.quiescenceMs"),
+            ("1500", "\"1500\"", "completion.quiescenceMs"),
+            ("1500", "-1", "completion.quiescenceMs"),
+            ("[{\"boton\":\"b\"}]", "{}", "binarios.descargas"),
+            ("\"boton\":\"b\"", "", "binarios.descargas[0].boton"),
+            ("null", "{}", "canvas.mensaje"),
+            ("\"canvas\":null", "\"escritura\":\"tecla\"", "escritura"),
+            (
+                "\"canvas\":null",
+                "\"sinSesion\":{\"selector\":[]}",
+                "sinSesion.selector",
+            ),
+            (
+                "\"canvas\":null",
+                "\"adjuntos\":{\"rechaza\":[1]}",
+                "adjuntos.rechaza",
+            ),
+        ] {
+            assert!(buena.contains(de), "{de}");
+            assert_eq!(
+                problema(&buena.replacen(de, a, 1)),
+                format!("specs-invalid:x:{campo}"),
+                "{de} → {a}"
+            );
+        }
     }
 
     #[test]
@@ -202,10 +535,6 @@ mod pruebas {
                 "button[data-pel-click=chat_send_message]",
             ),
             (
-                ["responseRoot", "selector"],
-                "[data-hatch-vt-pane=chat-feed]",
-            ),
-            (
                 ["assistantMessage", "selector"],
                 "[data-message-role=assistant]",
             ),
@@ -220,6 +549,28 @@ mod pruebas {
                 ruta.join(".")
             );
         }
+    }
+
+    #[test]
+    fn el_codigo_de_un_svg_se_busca_solo_donde_la_pagina_lo_guarda() {
+        // Medido en HTML guardado del 2026-12-27. Gemini muestra sus SVG en un iframe que no trae el código.
+        let bloques: Vec<_> = all(SPECS)
+            .iter()
+            .filter_map(|(id, v)| {
+                let b = campo(v, "bloquesSvg")?;
+                let de = |k| campo(b, k).and_then(texto);
+                Some([id.as_str()?.to_string(), de("selector")?, de("atributo")?])
+            })
+            .collect();
+        let chatgpt = r#"[data-code-block][data-language="svg"][data-markdown-copy-text]"#;
+        let mistral = r#"div.markdown-fenced-code-root img[src^="data:image/svg+xml"]"#;
+        assert_eq!(
+            bloques,
+            [
+                ["chatgpt", chatgpt, "data-markdown-copy-text"],
+                ["mistral", mistral, "src"],
+            ]
+        );
     }
 
     // Grok cambió a clases con hash y el selector por clases dio 0 coincidencias.

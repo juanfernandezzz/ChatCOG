@@ -12,9 +12,9 @@ use chatcog::raw_window_handle::{
     HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
 };
 use chatcog::{
-    BROWSER_SWITCHES, Browser, BrowserOptions, Chat, Error, Finish, Gateway, NotSent, PageState,
-    Panel, PasteError, Pasted, Reading, SCRIPT_TIMEOUT, SendOutcome, TEST_HOSTS, Tasks, Text, join,
-    sleep, specs,
+    BROWSER_SWITCHES, Browser, BrowserOptions, Chat, Error, Finish, Gateway, NotSent, Origin,
+    PageState, Panel, PasteError, Pasted, Reading, SCRIPT_TIMEOUT, SendOutcome, TEST_HOSTS, Tasks,
+    Text, join, sleep, specs,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -35,11 +35,11 @@ const ESPERA_PEGAR: Duration = Duration::from_secs(30);
 const TECHO: Duration = Duration::from_secs(600);
 
 /// La descripción mínima que el script de página necesita para un textarea.
-const SPEC_TEXTAREA: &str = r##"{"composer":{"selector":"#compositor","kind":"textarea"},"escritura":"insertText","assistantMessage":{"selector":".respuesta","pick":"last"},"completion":{"kind":"quiescence","quiescenceMs":10000},"version":1}"##;
+const SPEC_TEXTAREA: &str = r##"{"composer":{"selector":"#compositor","kind":"textarea"},"escritura":"insertText","assistantMessage":{"selector":".respuesta","pick":"last"},"completion":{"kind":"quiescence","quiescenceMs":10000}}"##;
 /// La de turnos.html, con su botón de enviar.
-const SPEC_ENVIO: &str = r##"{"composer":{"selector":"#compositor","kind":"textarea"},"escritura":"insertText","submit":{"kind":"click","selector":"#enviar"},"assistantMessage":{"selector":".respuesta","pick":"last"},"userMessage":{"selector":".usuario"},"completion":{"kind":"quiescence","quiescenceMs":1500},"version":1}"##;
+const SPEC_ENVIO: &str = r##"{"composer":{"selector":"#compositor","kind":"textarea"},"escritura":"insertText","submit":{"kind":"click","selector":"#enviar"},"assistantMessage":{"selector":".respuesta","pick":"last"},"userMessage":{"selector":".usuario"},"completion":{"kind":"quiescence","quiescenceMs":1500}}"##;
 
-const PAGINAS: [(&str, &str); 13] = [
+const PAGINAS: [(&str, &str); 14] = [
     ("adjuntar.html", include_str!("../pages/adjuntar.html")),
     ("chatgpt.html", include_str!("../pages/chatgpt.html")),
     ("cierre.html", include_str!("../pages/cierre.html")),
@@ -53,15 +53,26 @@ const PAGINAS: [(&str, &str); 13] = [
     ("mistral.html", include_str!("../pages/mistral.html")),
     ("popup.html", include_str!("../pages/popup.html")),
     ("recorte.html", include_str!("../pages/recorte.html")),
+    ("svg.html", include_str!("../pages/svg.html")),
     ("turnos.html", include_str!("../pages/turnos.html")),
     ("textarea.html", include_str!("../pages/textarea.html")),
     ("varios.html", include_str!("../pages/varios.html")),
 ];
 
+/// Los dos códigos de svg.html, como los escribió la IA.
+const SVG: [&str; 2] = [
+    r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60" width="100%">
+  <style>.título { fill: #c0392b; font: 700 12px 'Open Sans'; }</style>
+  <rect width="50%" height="100%" fill="#f5f5f5"/>
+  <text class="título" x="10" y="30">Niñez &amp; acción: «50%», "así"</text>
+</svg>"##,
+    r##"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><title>+ y %20 &amp; más quedan igual</title><circle cx='5' cy='5' r='4' fill='#0a0'/></svg>"##,
+];
+
 /// La descripción mínima de varios.html, con el pick que se prueba.
 fn spec_varios(pick: &str) -> String {
     format!(
-        r##"{{"composer":{{"selector":"#compositor","kind":"textarea"}},"escritura":"insertText","assistantMessage":{{"selector":".respuesta","pick":"{pick}"}},"userMessage":{{"selector":".usuario","pick":"last"}},"completion":{{"kind":"quiescence","quiescenceMs":10000}},"version":1}}"##
+        r##"{{"composer":{{"selector":"#compositor","kind":"textarea"}},"escritura":"insertText","assistantMessage":{{"selector":".respuesta","pick":"{pick}"}},"userMessage":{{"selector":".usuario","pick":"last"}},"completion":{{"kind":"quiescence","quiescenceMs":10000}}}}"##
     )
 }
 
@@ -378,8 +389,12 @@ async fn grupos(a: &mut Anotador, ventana: Rc<Ventana>, datos: &Path) -> Res {
     a.grupo("panel", r);
     let r = escritura(a, &b).await;
     a.grupo("escritura", r);
+    let r = consultas(a, &b).await;
+    a.grupo("consultas", r);
     let r = lectura(a, &b).await;
     a.grupo("lectura", r);
+    let r = bloques_svg(a, &b).await;
+    a.grupo("bloques SVG", r);
     let r = iframe_de_otro_origen(a, &b).await;
     a.grupo("iframe de otro origen", r);
     let r = adjuntar(a, &b, &p).await;
@@ -394,6 +409,16 @@ async fn grupos(a: &mut Anotador, ventana: Rc<Ventana>, datos: &Path) -> Res {
     a.grupo("techo externo", r);
     let r = surrogate_suelto(a, &b, &p).await;
     a.grupo("surrogate suelto", r);
+    let r = congelar(a, &b).await;
+    a.grupo("congelar", r);
+    let r = medir_congelar(a, &b).await;
+    a.grupo("medir congelar", r);
+    let r = descripciones_en_vivo(a, &b).await;
+    a.grupo("descripciones en vivo", r);
+    let r = sin_compositor(a, &b).await;
+    a.grupo("sin compositor", r);
+    let r = marca_del_final(a, &b).await;
+    a.grupo("marca del final", r);
     let r = sondeo(a, &b).await;
     a.grupo("sondeo", r);
     let r = caida_del_renderer(a, &b, &p).await;
@@ -680,7 +705,58 @@ async fn escritura(a: &mut Anotador, b: &Banco) -> Res {
         "escribir no pisa un borrador",
         &format!("{e:?}, el compositor quedó con {queda:?}"),
     );
+    // Un cuadro de una sola línea junta los renglones: se pega igual y el motor lo dice.
+    p.run_script("document.getElementById('compositor').outerHTML = '<input id=compositor>'; 'ok'")
+        .await?;
+    let e = b.pegar("prueba-e4", &texto, ESPERA_PEGAR).await;
+    let aviso = b.web.paste_notice("prueba-e4");
+    a.anotar(
+        e.is_ok()
+            && matches!(&aviso, Some(Error::Page { message }) if message == "line-breaks-changed"),
+        "los saltos de línea que la página cambió se informan",
+        &format!("{e:?}, aviso {aviso:?}"),
+    );
+    // El compositor aparece cuando la app ya dejó de esperar: no se escribe en él.
+    p.run_script("compositor.remove(); setTimeout(() => document.body.append(Object.assign(document.createElement('textarea'), { id: 'compositor' })), 2000); 'ok'")
+        .await?;
+    let corta = Duration::from_secs(1);
+    let e = b.pegar("prueba-e4", &texto, corta).await;
+    sleep(Duration::from_secs(3)).await?;
+    let queda = b.web.composer("prueba-e4").await?;
+    a.anotar(
+        matches!(e, Err(PasteError::Failed(Error::OperationTimeout { .. })))
+            && queda == Some("".into()),
+        "después de vencer el pegado no se escribe nada",
+        &format!("{e:?}, el compositor quedó con {queda:?}"),
+    );
     b.web.close("prueba-e4");
+    Ok(())
+}
+
+/// Lo que se espera entre dos consultas de una operación corta, contado en la página: con una pausa fija de 100 ms, en
+/// `ms` caben a lo más ms / 100.
+async fn consultas(a: &mut Anotador, b: &Banco) -> Res {
+    let p = b.abrir("prueba-q", "textarea.html", SPEC_TEXTAREA).await?;
+    // La primera operación deja el script en la página, y desde ahí se anota la hora de cada consulta.
+    b.web.composer("prueba-q").await?;
+    p.run_script("window.horas = []; window.consultar = __chatcog.consultar; __chatcog.consultar = (id) => { horas.push(performance.now()); return consultar(id); }; 'ok'")
+        .await?;
+    let pego = b.pegar("prueba-q", &"hola".into(), ESPERA_PEGAR).await;
+    let medido = p
+        .run_script("`${horas.length - 1},${Math.round(horas.at(-1) - horas[0])}`")
+        .await?;
+    let (pausas, ms) = cadena(&medido)
+        .and_then(|m| {
+            let (n, ms) = m.split_once(',')?;
+            Some((n.parse::<u32>().ok()?, ms.parse::<u32>().ok()?))
+        })
+        .ok_or("las consultas no se contaron")?;
+    a.anotar(
+        pego.is_ok() && pausas * 100 > ms,
+        "una operación corta se consulta más seguido que cada 100 ms",
+        &format!("{pausas} pausas en {ms} ms"),
+    );
+    b.web.close("prueba-q");
     Ok(())
 }
 
@@ -718,6 +794,21 @@ async fn lectura(a: &mut Anotador, b: &Banco) -> Res {
     let todos = b.leer("prueba-l-varios").await;
     b.describir("prueba-l-varios", "varios.html", &spec_varios("last"))?;
     let ultimo = b.leer("prueba-l-varios").await;
+    // Un nodo que está vacío es una respuesta vacía; que no haya ninguno es otra cosa.
+    v.run_script("document.querySelectorAll('.respuesta')[2].textContent = ''; 'ok'")
+        .await?;
+    let en_blanco = b.leer("prueba-l-varios").await;
+    let ninguno = Value::Text(".no-existe".into());
+    b.describir(
+        "prueba-l-varios",
+        "varios.html",
+        &con_campo(
+            &spec_varios("last"),
+            &["assistantMessage", "selector"],
+            ninguno,
+        )?,
+    )?;
+    let sin_nodo = b.leer("prueba-l-varios").await;
     v.run_script("document.querySelectorAll('.respuesta')[1].remove(); document.querySelectorAll('.respuesta')[1].remove(); 'ok'")
         .await?;
     b.describir(
@@ -743,6 +834,28 @@ async fn lectura(a: &mut Anotador, b: &Banco) -> Res {
             t(&sin_respuesta),
             todos.problem
         ),
+    );
+    let sin_nada = [&sin_nodo, &sin_respuesta];
+    let no_esta = Some(Error::Page {
+        message: "answer-not-found".into(),
+    });
+    a.anotar(
+        sin_nada
+            .iter()
+            .all(|l| l.problem == no_esta && t(l).is_empty())
+            && en_blanco.problem.is_none()
+            && t(&en_blanco).is_empty(),
+        "sin una respuesta en la página, la lectura da answer-not-found",
+        &format!(
+            "sin el nodo {:?}; sin respuesta nueva {:?}; con el nodo vacío {:?}",
+            sin_nodo.problem, sin_respuesta.problem, en_blanco.problem
+        ),
+    );
+    let chat = sin_nada.map(|l| (l.user_messages, l.download_link));
+    a.anotar(
+        chat == [(Some(2), false); 2],
+        "sin una respuesta en la página, la lectura sigue contando los mensajes de la persona",
+        &format!("{chat:?}"),
     );
     b.web.close("prueba-l-varios");
     // Con el botón de detener, generando; sin él y con texto, fin observado.
@@ -790,7 +903,6 @@ async fn lectura(a: &mut Anotador, b: &Banco) -> Res {
     b.web.close("prueba-l1");
     // kimi: exclude sobre una copia, html crudo sin recortes, y los dos archivos leídos de su iframe.
     b.abrir("prueba-l2", "kimi.html", &spec("kimi")?).await?;
-    // Una sola lectura: en la segunda, el iframe abierto todavía muestra el archivo 2 al pedir el 1.
     let l = b.leer("prueba-l2").await;
     let (texto, html) = (t(&l), txt(l.html.as_ref()));
     a.anotar(
@@ -812,6 +924,13 @@ async fn lectura(a: &mut Anotador, b: &Banco) -> Res {
             && l.files[1].0 == "dos.md",
         "archivos de kimi",
         &format!("{:?}", l.files),
+    );
+    // En la segunda lectura, el iframe abierto todavía muestra el archivo 2 al pedir el 1.
+    let otra = b.leer("prueba-l2").await;
+    a.anotar(
+        otra.files == l.files,
+        "archivos de kimi leídos dos veces",
+        &format!("{:?}", otra.files),
     );
     b.web.close("prueba-l2");
     // mistral: el mensaje y después el canvas; el html guarda los dos, el canvas queda cerrado, y el modelo.
@@ -841,6 +960,133 @@ async fn lectura(a: &mut Anotador, b: &Banco) -> Res {
     Ok(())
 }
 
+/// svg.html con las descripciones de verdad: una respuesta con dos bloques SVG y, al final, lo que no se captura.
+async fn bloques_svg(a: &mut Anotador, b: &Banco) -> Res {
+    // La respuesta de cada proveedor, y cuántos nodos de la página cumplen su selector: los dos bloques, los rotos y, en
+    // ChatGPT, el que escribió la persona.
+    for (proveedor, respuesta, nodos) in [
+        ("mistral", ".markdown-container-style", 6),
+        ("chatgpt", "[data-message-author-role=\"assistant\"]", 4),
+    ] {
+        let id = &format!("prueba-svg-{proveedor}");
+        // La quietud de Mistral es de 20 s; aquí alcanza con una más corta.
+        let quietud = Value::Integer(1500);
+        let con = con_campo(&spec(proveedor)?, &["completion", "quiescenceMs"], quietud)?;
+        let sin = con_campo(&con, &["bloquesSvg"], Value::Null)?;
+        let p = b.abrir(id, "svg.html", &con).await?;
+
+        let l = b.leer(id).await;
+        let texto = txt(Some(&l.text));
+        let esperado = format!(
+            "Antes del dibujo.\n{}\nEntre los dos.\n{}\nDespués.\nFinal.",
+            SVG[0], SVG[1]
+        );
+        a.anotar(
+            l.problem.is_none() && texto == esperado,
+            &format!("{proveedor}: el código de cada bloque SVG queda en su lugar del texto"),
+            &format!("{texto:?}, error {:?}", l.problem),
+        );
+
+        let carpeta = b.datos.join(id);
+        let archivos = b.web.files(id, &carpeta).await?;
+        let guardados: Vec<_> = archivos
+            .iter()
+            .map(|f| {
+                (
+                    f.origin,
+                    f.name.as_str(),
+                    f.file.as_ref().map(std::fs::read),
+                )
+            })
+            .collect();
+        a.anotar(
+            guardados.len() == SVG.len()
+                && guardados.iter().zip(SVG).enumerate().all(|(i, (g, svg))| {
+                    g.0 == Origin::Image
+                        && g.1 == format!("image-{}.svg", i + 1)
+                        && matches!(&g.2, Ok(Ok(bytes)) if bytes == svg.as_bytes())
+                }),
+            &format!("{proveedor}: cada bloque SVG se guarda como un archivo .svg"),
+            &format!("{archivos:?}"),
+        );
+
+        let d = b.web.diagnose(id).await?;
+        let contados = en(&d, &["selectores", "bloquesSvg.selector"]).cloned();
+        a.anotar(
+            contados == Some(Value::Integer(nodos)),
+            &format!("{proveedor}: el diagnóstico cuenta los bloques SVG"),
+            &format!("{contados:?}"),
+        );
+
+        // Sin el campo, la lectura de siempre: con él solo se agregan los dos códigos. Lo roto y los íconos no.
+        b.describir(id, "svg.html", &sin)?;
+        let antes = b.leer(id).await;
+        let mut sin_codigos = l.clone();
+        sin_codigos.text = SVG
+            .iter()
+            .fold(texto, |t, svg| t.replacen(&format!("{svg}\n"), "", 1))
+            .as_str()
+            .into();
+        // En el Markdown, cada código va entre cercos.
+        sin_codigos.markdown = l.markdown.as_ref().map(|m| {
+            SVG.iter()
+                .fold(txt(Some(m)), |t, svg| {
+                    t.replacen(&format!("```svg\n{svg}\n```\n\n"), "", 1)
+                })
+                .as_str()
+                .into()
+        });
+        let nada = b.web.files(id, &carpeta).await?;
+        a.anotar(
+            sin_codigos == antes
+                && l.text != antes.text
+                && l.markdown != antes.markdown
+                && nada.is_empty(),
+            &format!("{proveedor}: fuera de los bloques SVG la lectura no cambia"),
+            &format!(
+                "sin el campo {:?}, archivos {nada:?}",
+                txt(Some(&antes.text))
+            ),
+        );
+
+        // La respuesta es solo un SVG: sin el campo no hay texto y nunca termina. El de Mistral va aquí en base64, la
+        // otra forma de un URI de datos.
+        p.run_script(&format!(
+            "{{ const r = document.querySelector('{respuesta}'); r.replaceChildren(r.children[1]);
+            const i = r.querySelector('[data-copy-src]');
+            const utf8 = (uri) => new TextEncoder().encode(decodeURIComponent(uri.split(',')[1]));
+            if (i) i.src = 'data:image/svg+xml;base64,' + btoa(String.fromCharCode(...utf8(i.src))); }} 'ok'"
+        ))
+        .await?;
+        let mut fin = Vec::new();
+        for s in [&sin, &con] {
+            b.describir(id, "svg.html", s)?;
+            let limite = Instant::now() + Duration::from_secs(4);
+            let mut e = b.estado(id).await;
+            while e.as_ref().is_none_or(|e| e.finished.is_none()) && Instant::now() < limite {
+                sleep(Duration::from_millis(200)).await?;
+                e = b.estado(id).await;
+            }
+            fin.push((
+                e.and_then(|e| e.finished),
+                txt(Some(&b.leer(id).await.text)),
+            ));
+        }
+        let deducido = if proveedor == "mistral" {
+            Finish::Deduced
+        } else {
+            Finish::Seen
+        };
+        a.anotar(
+            fin == [(None, String::new()), (Some(deducido), SVG[0].into())],
+            &format!("{proveedor}: una respuesta que solo tiene un SVG termina"),
+            &format!("sin el campo y con él: {fin:?}"),
+        );
+        b.web.close(id);
+    }
+    Ok(())
+}
+
 async fn iframe_de_otro_origen(a: &mut Anotador, b: &Banco) -> Res {
     let real = spec("chatgpt")?;
     // En la real, el iframe es del dominio del proveedor.
@@ -865,6 +1111,30 @@ async fn iframe_de_otro_origen(a: &mut Anotador, b: &Banco) -> Res {
             && !texto.trim_start().starts_with("INFORME DE PRUEBA"),
         "la lectura junta la respuesta y el informe del iframe",
         &format!("error {:?}, texto \"{texto}\"", l.problem),
+    );
+    let markdown = txt(l.markdown.as_ref());
+    a.anotar(
+        markdown.ends_with("\n\nINFORME DE PRUEBA: contenido del iframe de otro origen.")
+            && !markdown.trim_start().starts_with("INFORME DE PRUEBA"),
+        "el Markdown trae también el informe del iframe",
+        &format!("markdown \"{markdown}\""),
+    );
+    // Lo último del mensaje hace de marca: sale de ahí, y el informe sigue.
+    let junto = |t: &str| {
+        t.split_once("\n\nINFORME DE PRUEBA")
+            .map(|(m, _)| m.trim_end().to_string())
+    };
+    let mensaje = junto(&texto).unwrap_or_default();
+    let marca = mensaje.split_whitespace().last().unwrap_or_default();
+    b.web.expect_mark("prueba-i", &marca.into());
+    let l = b.leer("prueba-i").await;
+    b.web.expect_mark("prueba-i", &"".into());
+    let sin = junto(&txt(Some(&l.text)));
+    a.anotar(
+        !marca.is_empty()
+            && sin.as_deref() == Some(mensaje[..mensaje.len() - marca.len()].trim_end()),
+        "la marca del mensaje sale aunque le siga el informe",
+        &format!("marca {marca}, queda {sin:?}"),
     );
     // Sin ese iframe, la burbuja sola no pasa por respuesta.
     b.describir("prueba-i", "chatgpt.html", &real)?;
@@ -1112,6 +1382,15 @@ async fn perfiles(a: &mut Anotador, b: &Banco, p: &Panel) -> Res {
         "navegar acepta solo https y about:blank",
         &format!("sin negar {abiertas:?}, navegaciones {}", c.navigations()),
     );
+    // Un nombre que no existe: .invalid está reservado para eso.
+    let r = c.navigate("https://chatcog.invalid/").await;
+    let despues = c.navigate("about:blank").await;
+    a.anotar(
+        matches!(&r, Err(Error::Page { message }) if message.starts_with("load-failed:"))
+            && despues == Ok(()),
+        "una página que no carga se informa, y la siguiente abre igual",
+        &format!("{r:?}; {despues:?}"),
+    );
     drop(c);
 
     // La página agrega un espacio después de «(»: el pegado se acepta y, como al enviar se compara con lo que quedó
@@ -1126,6 +1405,47 @@ async fn perfiles(a: &mut Anotador, b: &Banco, p: &Panel) -> Res {
         pegado.is_ok() && quedo.contains("( https") && envio == [SendOutcome::Sent { seen: true }],
         "un espacio que agrega la página deja pegar y enviar",
         &format!("{pegado:?}; {envio:?}"),
+    );
+
+    // Un chat nuevo: se pulsa su botón una vez y se espera a que quede vacío.
+    let boton = json::parse(r##"{"boton":"#nuevo"}"##).ok_or("no es JSON")?;
+    b.describir(
+        "prueba-a",
+        "turnos.html",
+        &con_campo(SPEC_ENVIO, &["nuevaConversacion"], boton)?,
+    )?;
+    let nuevo = b.web.new_chat("prueba-a").await;
+    let veces = p.run_script("window.nuevos").await?;
+    a.anotar(
+        nuevo == Ok(()) && veces == "1",
+        "un chat nuevo pulsa su botón una sola vez",
+        &format!("{nuevo:?}, veces {veces}"),
+    );
+
+    // Si la página rechaza el pedido antes de pulsar, no se envió y se puede volver a pedir; si no contesta, no se sabe.
+    b.llevar("prueba-a", "turnos.html", SPEC_ENVIO).await?;
+    let pegado = b.pegar("prueba-a", &"hola".into(), ESPERA_PEGAR).await;
+    let mut envios = Vec::new();
+    for pedir in ["() => 'error:not-json:x'", "undefined"] {
+        p.run_script(&format!(
+            "window.__chatcogSend = {{ huella: 'chatcog-enviar', pedir: {pedir} }}; 'ok'"
+        ))
+        .await?;
+        envios.extend(b.enviar("prueba-a").await);
+        p.run_script("delete window.__chatcogSend; 'ok'").await?;
+    }
+    envios.extend(b.enviar("prueba-a").await);
+    a.anotar(
+        pegado.is_ok()
+            && matches!(
+                envios[..],
+                [
+                    SendOutcome::NotSent(NotSent::Failed(Error::RequestNotJson { .. })),
+                    SendOutcome::Unknown(_)
+                ]
+            ),
+        "un pedido rechazado antes del botón no se envió; uno sin respuesta no se sabe ni se repite",
+        &format!("{pegado:?}; {envios:?}"),
     );
 
     // En las pruebas solo se envía en las páginas de prueba; en otro host se niega antes de tocar la página.
@@ -1501,6 +1821,403 @@ async fn surrogate_suelto(a: &mut Anotador, b: &Banco, p: &Panel) -> Res {
             otro => format!("ExecuteScript no devuelve el texto ({otro:?})"),
         }
     ));
+    Ok(())
+}
+
+/// Sin compositor, la causa sale de la señal de la descripción, y NoComposer sigue igual.
+async fn sin_compositor(a: &mut Anotador, b: &Banco) -> Res {
+    let id = "prueba-c";
+    let con = |selector: &str| -> Res<String> {
+        let senal = json::parse(&format!(r#"{{"selector":"{selector}"}}"#)).ok_or("la señal")?;
+        con_campo(SPEC_ENVIO, &["sinSesion"], senal)
+    };
+    let p = b.abrir(id, "turnos.html", &con("#nuevo")?).await?;
+    let mut causas = vec![b.web.why_no_composer(id).await];
+    p.run_script("document.getElementById('compositor').remove(); 'ok'")
+        .await?;
+    for s in [con("#nuevo")?, con("#no-esta")?, SPEC_ENVIO.into()] {
+        b.describir(id, "turnos.html", &s)?;
+        causas.push(b.web.why_no_composer(id).await);
+    }
+    let corta = con_campo(
+        SPEC_ENVIO,
+        &["timeouts"],
+        json::parse(r#"{"composerMs":200}"#).ok_or("el techo")?,
+    )?;
+    b.describir(id, "turnos.html", &corta)?;
+    let pegado = b.pegar(id, &"a".into(), ESPERA_PEGAR).await;
+    let codigo = |m: &str| {
+        Some(Error::Page {
+            message: m.to_string(),
+        })
+    };
+    a.anotar(
+        causas
+            == [
+                None,
+                codigo("signed-out"),
+                codigo("page-changed"),
+                codigo("composer-missing"),
+            ]
+            && pegado == Err(PasteError::NoComposer),
+        "un compositor que falta dice por qué",
+        &format!("{causas:?}, {pegado:?}"),
+    );
+    b.web.close(id);
+    Ok(())
+}
+
+/// Una página congelada no corre nada, no se recarga al volver, y toda operación la despierta y termina a tiempo.
+async fn congelar(a: &mut Anotador, b: &Banco) -> Res {
+    let id = "prueba-h";
+    let s = con_campo(
+        SPEC_ENVIO,
+        &["completion", "quiescenceMs"],
+        Value::Integer(300),
+    )?;
+    let p = b.abrir(id, "turnos.html", &s).await?;
+    // El hueco más largo entre dos vueltas de un reloj de 20 ms: lo que la página estuvo detenida.
+    p.run_script(
+        "window.hueco = 0; window.ultima = Date.now(); window.cuadros = 0; \
+         setInterval(() => { const t = Date.now(); hueco = Math.max(hueco, t - ultima); ultima = t; }, 20); \
+         (function g() { cuadros++; requestAnimationFrame(g); })(); responder('hola')",
+    )
+    .await?;
+    let escribiendo = b.web.freeze(id).await;
+    sleep(Duration::from_millis(600)).await?;
+    b.web.poll().await;
+    let antes = b.web.state(id);
+    let navegaciones = p.navigations();
+    p.run_script("hueco = 0; 'ok'").await?;
+    let congelada = b.web.freeze(id).await;
+    sleep(Duration::from_millis(1500)).await?;
+    b.web.poll().await;
+    let sigue = b.web.is_frozen(id);
+    let despues = b.web.state(id);
+    a.anotar(
+        escribiendo == Ok(false) && congelada == Ok(true) && sigue && antes.is_some(),
+        "se congela una página quieta, y no una que escribe",
+        &format!("escribiendo {escribiendo:?}, quieta {congelada:?}, tras el sondeo {sigue}"),
+    );
+    a.anotar(
+        antes == despues,
+        "el sondeo salta la congelada y conserva su estado",
+        &format!("antes {antes:?}, después {despues:?}"),
+    );
+    let reloj = Instant::now();
+    let leida = b.leer(id).await;
+    let ms = reloj.elapsed().as_millis();
+    let despierta = !b.web.is_frozen(id);
+    sleep(Duration::from_millis(300)).await?;
+    let visto = p
+        .run_script("window.c0 = cuadros; JSON.stringify([hueco, document.visibilityState])")
+        .await?;
+    sleep(Duration::from_millis(300)).await?;
+    let dibuja = p.run_script("cuadros > c0").await?;
+    let visto = cadena(&visto).unwrap_or_default();
+    let hueco: i64 = visto
+        .trim_start_matches('[')
+        .split(',')
+        .next()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    a.anotar(
+        hueco >= 1000 && navegaciones == p.navigations(),
+        "congelada no corre nada, y no se recarga al volver",
+        &format!("detenida {hueco} ms"),
+    );
+    a.anotar(
+        txt(Some(&leida.text)) == "hola"
+            && ms < 3000
+            && despierta
+            && visto.ends_with("\"visible\"]")
+            && dibuja == "true",
+        "leer la despierta, termina a tiempo y la página vuelve a dibujar",
+        &format!("{ms} ms, {visto}, dibuja {dibuja}"),
+    );
+    // Si el escritorio le da el teclado a esta ventana, que el CI puede no dárselo. Solo lo conserva la página que se ve.
+    p.bring_to_front();
+    p.focus()?;
+    sleep(Duration::from_millis(300)).await?;
+    let teclado_sin_congelar = p.run_script("document.hasFocus()").await?;
+    // Cada una, desde una página congelada.
+    let mut mal = Vec::new();
+    for nombre in [
+        "pegar",
+        "al frente",
+        "foco",
+        "vista previa",
+        "recargar",
+        "navegar",
+        "apagar",
+    ] {
+        // Después de escribir o de cargar, la página necesita su tiempo de quietud.
+        let limite = Instant::now() + Duration::from_secs(5);
+        while b.web.freeze(id).await != Ok(true) && Instant::now() < limite {
+            sleep(Duration::from_millis(100)).await?;
+        }
+        let lista = b.web.is_frozen(id);
+        let reloj = Instant::now();
+        let bien = match nombre {
+            "pegar" => b.pegar(id, &"a".into(), ESPERA_PEGAR).await.is_ok(),
+            "al frente" => {
+                p.bring_to_front();
+                true
+            }
+            "foco" => {
+                // Mostrarla de nuevo no le quita el teclado que se le acaba de dar.
+                let dado = p.focus().is_ok();
+                sleep(Duration::from_millis(300)).await?;
+                dado && p.run_script("document.hasFocus()").await? == teclado_sin_congelar
+            }
+            "vista previa" => p.preview().await.is_ok_and(|png| !png.is_empty()),
+            "recargar" => p.reload().await.is_ok(),
+            "navegar" => p.navigate(&format!("{ORIGEN}turnos.html")).await.is_ok(),
+            _ => {
+                b.web.set_freezing(false);
+                true
+            }
+        };
+        let ms = reloj.elapsed().as_millis();
+        if !(lista && bien && !b.web.is_frozen(id) && ms < 5000) {
+            mal.push(format!("{nombre}: congelada {lista}, bien {bien}, {ms} ms"));
+        }
+    }
+    let apagado = b.web.freeze(id).await;
+    b.web.set_freezing(true);
+    a.anotar(
+        mal.is_empty() && apagado == Ok(false),
+        "toda operación despierta a la página, y con el interruptor apagado no se congela",
+        &format!("mal {mal:?}, apagado {apagado:?}, teclado {teclado_sin_congelar}"),
+    );
+    b.web.close(id);
+    Ok(())
+}
+
+/// Lo que gastan hasta ahora todos los procesos de WebView2 de la máquina: cuándo se miró y su procesador, en ms; su
+/// memoria privada y la que ocupan en la RAM, en MB; y cuántos son.
+fn gasto() -> Res<[i64; 5]> {
+    let orden = "$c = $m = $w = $n = 0; foreach ($p in Get-Process msedgewebview2 -ErrorAction SilentlyContinue) { \
+                 $c += $p.TotalProcessorTime.TotalMilliseconds; $m += $p.PrivateMemorySize64; $w += $p.WorkingSet64; $n++ }; \
+                 foreach ($x in ([DateTime]::UtcNow.Ticks / 10000), $c, ($m / 1MB), ($w / 1MB), $n) { [long]$x }";
+    let r = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", orden])
+        .output()?;
+    let salida = String::from_utf8_lossy(&r.stdout);
+    let numeros: Vec<i64> = salida.split_whitespace().flat_map(str::parse).collect();
+    Ok(numeros.try_into().map_err(|n| {
+        format!(
+            "PowerShell dio {n:?}: {}",
+            String::from_utf8_lossy(&r.stderr)
+        )
+    })?)
+}
+
+/// El gasto durante unos segundos, en una línea. El procesador, en centésimas de un núcleo.
+async fn gastar() -> Res<String> {
+    let antes = gasto()?;
+    sleep(Duration::from_secs(6)).await?;
+    let [t, cpu, privada, ram, procesos] = gasto()?;
+    Ok(format!(
+        "procesador {} % de un núcleo, memoria privada {privada} MB, en RAM {ram} MB, {procesos} procesos",
+        (cpu - antes[1]) * 100 / (t - antes[0]).max(1)
+    ))
+}
+
+/// Cuánto ahorra congelar con varias páginas que trabajan, todas a la vista y cada una en su perfil, y cuánto tarda en volver una.
+async fn medir_congelar(a: &mut Anotador, b: &Banco) -> Res {
+    // Una conversación larga, una animación, y diez veces por segundo unos milisegundos de cuentas que cambian la página.
+    const TRABAJO: &str = r#"
+        const hilo = document.body.appendChild(document.createElement("div"));
+        hilo.innerHTML = Array.from({ length: 200 }, (_, i) => `<p>Turno ${i}: ${"una frase cualquiera ".repeat(40)}</p>`).join("");
+        const aviso = document.body.insertBefore(document.createElement("b"), document.body.firstChild);
+        aviso.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 700, iterations: Infinity });
+        setInterval(() => { const t = performance.now(); while (performance.now() - t < 4) {} aviso.textContent = `Trabajando ${t}`; }, 100);
+        window.volvio = false; window.ultimo = performance.now();
+        (function g() { const t = performance.now(); volvio ||= t - ultimo > 3000; ultimo = t; requestAnimationFrame(g); })();
+        responder("hola"); "ok""#;
+    let s = con_campo(
+        SPEC_ENVIO,
+        &["completion", "quiescenceMs"],
+        Value::Integer(300),
+    )?;
+    let reloj = Instant::now();
+    a.medido(&format!("congelar, sin estas páginas: {}", gastar().await?));
+    let mut ids: Vec<String> = Vec::new();
+    for cuantas in [6, 12] {
+        while ids.len() < cuantas {
+            let (id, i) = (format!("prueba-m{}", ids.len()), ids.len() as u32);
+            b.describir(&id, "turnos.html", &s)?;
+            let lugar = (
+                f64::from(i % 4) * 240.0,
+                f64::from(i / 4) * 250.0,
+                240.0,
+                250.0,
+            );
+            b.web
+                .open(&b.navegador, &*b.ventana, &id, &id, lugar)?
+                .await?;
+            let p = b.web.panel(&id).ok_or("sin panel")?;
+            p.run_script(TRABAJO).await?;
+            ids.push(id);
+        }
+        // Como una app: el motor da por quieta una respuesta solo después de verla dos veces.
+        b.web.poll().await;
+        sleep(Duration::from_secs(2)).await?;
+        for ronda in 1..=2 {
+            let marcha = gastar().await?;
+            a.medido(&format!(
+                "congelar, {cuantas} páginas en marcha, ronda {ronda}: {marcha}"
+            ));
+            b.web.poll().await;
+            for id in &ids {
+                let p = b.web.panel(id).ok_or("sin panel")?;
+                p.run_script("volvio = false").await?;
+                b.web.freeze(id).await?;
+            }
+            let congeladas = gastar().await?;
+            let quedaron = ids.iter().filter(|id| b.web.is_frozen(id)).count();
+            a.medido(&format!(
+                "congelar, {quedaron} de {cuantas} páginas congeladas, ronda {ronda}: {congeladas}"
+            ));
+            let mut vueltas = Vec::new();
+            for id in &ids {
+                let p = b.web.panel(id).ok_or("sin panel")?;
+                let desde = Instant::now();
+                p.bring_to_front();
+                while p.run_script("volvio").await? != "true"
+                    && desde.elapsed() < Duration::from_secs(5)
+                {
+                    sleep(Duration::from_millis(5)).await?;
+                }
+                vueltas.push(desde.elapsed().as_millis());
+            }
+            vueltas.sort_unstable();
+            a.medido(&format!(
+                "congelar, volver a una de {cuantas} y que dibuje, ronda {ronda}: mediana {} ms, máximo {} ms",
+                vueltas[cuantas / 2],
+                vueltas[cuantas - 1]
+            ));
+            a.anotar(
+                quedaron == cuantas && vueltas[cuantas - 1] < 5000,
+                "varias páginas que trabajan se congelan y vuelven",
+                &format!("{quedaron} de {cuantas} congeladas, al volver {vueltas:?} ms"),
+            );
+        }
+    }
+    a.medido(&format!(
+        "congelar, lo que sumó medirlo: {} s",
+        reloj.elapsed().as_secs()
+    ));
+    ids.iter().for_each(|id| b.web.close(id));
+    Ok(())
+}
+
+/// Las descripciones cambian con la página abierta: la operación en curso termina con la suya, y la siguiente usa la nueva.
+async fn descripciones_en_vivo(a: &mut Anotador, b: &Banco) -> Res {
+    let id = "prueba-v";
+    let con = |selector: &str| -> Res<String> {
+        let mut s = con_campo(
+            SPEC_ENVIO,
+            &["newConversationUrl"],
+            Value::Text(format!("{ORIGEN}turnos.html").as_str().into()),
+        )?;
+        s = con_campo(
+            &s,
+            &["assistantMessage", "selector"],
+            Value::Text(selector.into()),
+        )?;
+        Ok(format!(r#"{{"specs":{{"{id}":{s}}}}}"#))
+    };
+    let p = b.abrir(id, "turnos.html", SPEC_ENVIO).await?;
+    p.run_script("responder('vieja'); agregar('otra', 'nueva')")
+        .await?;
+    b.pegar(id, &"a".into(), ESPERA_PEGAR)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let ids = [id.to_string()];
+    let mut en_curso = std::pin::pin!(b.web.read(&ids));
+    // Un paso: la lectura ya tomó su descripción y está pidiendo.
+    std::future::poll_fn(|cx| {
+        let _ = en_curso.as_mut().poll(cx);
+        std::task::Poll::Ready(())
+    })
+    .await;
+    let mala = b.web.update_specs(&con(" ")?);
+    let buena = b.web.update_specs(&con(".otra")?);
+    let primera = txt(Some(&en_curso.await.remove(0).1.text));
+    let segunda = txt(Some(&b.leer(id).await.text));
+    let lista = b.web.prepare_send(&ids, Chat::Ongoing).await;
+    let entra = lista.destinations().len();
+    drop(lista);
+    a.anotar(
+        mala.is_err()
+            && buena == Ok(())
+            && (primera.as_str(), segunda.as_str()) == ("vieja", "nueva")
+            && entra == 1,
+        "las descripciones cambian con la página abierta",
+        &format!("{mala:?}, {buena:?}, {primera}, {segunda}, listos para enviar {entra}"),
+    );
+    b.web.close(id);
+    Ok(())
+}
+
+/// La marca que pidió la app se ve en el sondeo y sale del texto, y solo en una respuesta a lo último que se pegó.
+async fn marca_del_final(a: &mut Anotador, b: &Banco) -> Res {
+    let id = "prueba-m";
+    let p = b.abrir(id, "turnos.html", SPEC_ENVIO).await?;
+    b.web.expect_mark(id, &"[[FIN]]".into());
+    // Una respuesta que ya estaba, también con la marca.
+    let responder = |texto: &str| {
+        p.run_script(&format!(
+            "document.body.insertAdjacentHTML('beforeend', '<div class=\"respuesta\">{texto}</div>'); 'ok'"
+        ))
+    };
+    responder("Antes<p>[[FIN]]</p>").await?;
+    b.pegar(id, &"Termina con [[FIN]]".into(), ESPERA_PEGAR)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    b.web.poll().await;
+    let previa = b.web.looks_finished(id);
+    responder("<p>Una respuesta</p><p><b>[[FIN]]</b></p>").await?;
+    b.web.poll().await;
+    let con = b.web.looks_finished(id);
+    let leida = b.leer(id).await;
+    b.web.expect_mark(id, &"".into());
+    let sin_pedirla = b.leer(id).await;
+    a.anotar(
+        !previa
+            && con
+            && txt(Some(&leida.text)) == "Una respuesta"
+            && txt(leida.html.as_ref()).contains("[[FIN]]")
+            && txt(Some(&sin_pedirla.text)).contains("[[FIN]]"),
+        "la marca del final se ve y sale solo del texto",
+        &format!("antes {previa}, después {con}, {leida:?}, sin marca {sin_pedirla:?}"),
+    );
+    // Con un canvas después del mensaje, y otra marca al final de todo.
+    p.run_script(
+        "document.body.insertAdjacentHTML('beforeend', '<button id=\"ver\">Ver</button><div id=\"lienzo\"><p>Lienzo</p><p>[[FIN]]</p></div>'); 'ok'",
+    )
+    .await?;
+    let canvas =
+        json::parse(r##"{"mensaje":"body","abrir":"#ver","contenido":"#lienzo","cerrar":"#no"}"##)
+            .ok_or("el canvas")?;
+    b.describir(
+        id,
+        "turnos.html",
+        &con_campo(SPEC_ENVIO, &["canvas"], canvas)?,
+    )?;
+    b.web.expect_mark(id, &"[[FIN]]".into());
+    let leida = b.leer(id).await;
+    let (texto, markdown) = (txt(Some(&leida.text)), txt(leida.markdown.as_ref()));
+    a.anotar(
+        [&texto, &markdown].iter().all(|t| {
+            t.starts_with("Una respuesta") && t.trim_end().ends_with("Lienzo") && !t.contains("FIN")
+        }),
+        "la marca del mensaje sale aunque le siga un canvas",
+        &format!("{texto:?}, {markdown:?}"),
+    );
+    b.web.close(id);
     Ok(())
 }
 

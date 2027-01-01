@@ -11,9 +11,6 @@
           {
             "boton": "button[aria-label=\"Descargar archivo\"]"
           }
-        ],
-        "dependeDelIdioma": [
-          "button[aria-label=\"Descargar archivo\"]"
         ]
       },
       "newConversationUrl": "https://chatgpt.com/",
@@ -26,15 +23,16 @@
         "kind": "click",
         "selector": "form button[type=\"submit\"]"
       },
-      "responseRoot": {
-        "selector": "main"
-      },
       "assistantMessage": {
         "selector": "[data-message-author-role=\"assistant\"], :has(> [data-conversation-role=\"assistant\"])",
         "pick": "last",
         "exclude": [
           "[data-conversation-role=\"assistant\"]"
         ]
+      },
+      "bloquesSvg": {
+        "selector": "[data-code-block][data-language=\"svg\"][data-markdown-copy-text]",
+        "atributo": "data-markdown-copy-text"
       },
       "fallaDeCarga": "[data-dil-render-failed]",
       "informeEnIframe": {
@@ -53,9 +51,7 @@
         "quiescenceMs": 1500
       },
       "timeouts": {
-        "submitReadyMs": 8000,
-        "submitConfirmMs": 10000,
-        "emptyResponseMs": 90000
+        "submitReadyMs": 8000
       }
     },
     "glm": {
@@ -73,9 +69,6 @@
         "kind": "click",
         "selector": "#send-message-button"
       },
-      "responseRoot": {
-        "selector": "#messages-container"
-      },
       "assistantMessage": {
         "selector": ".chat-assistant .markdown-prose > .chat-markdown, .chat-assistant .markdown-prose:not(:has(> .chat-markdown))",
         "pick": "last",
@@ -89,9 +82,7 @@
         "quiescenceMs": 1200
       },
       "timeouts": {
-        "submitReadyMs": 8000,
-        "submitConfirmMs": 12000,
-        "emptyResponseMs": 120000
+        "submitReadyMs": 8000
       },
       "modelLabel": {
         "selector": "button.modelSelectorButton, button[aria-label=\"Select a model\"]"
@@ -118,9 +109,6 @@
           {
             "boton": "button[aria-label^=\"Descargar \"]"
           }
-        ],
-        "dependeDelIdioma": [
-          "button[aria-label^=\"Descargar \"]"
         ]
       },
       "newConversationUrl": "https://claude.ai/new",
@@ -132,9 +120,6 @@
       "submit": {
         "kind": "click",
         "selector": "button[data-testid=\"chat-input-send\"], button[aria-label=\"Send message\"], button[aria-label=\"Enviar mensaje\"]"
-      },
-      "responseRoot": {
-        "selector": "main"
       },
       "assistantMessage": {
         "selector": "[data-testid=\"assistant-message\"], div.font-claude-response",
@@ -156,9 +141,7 @@
         "quiescenceMs": 1500
       },
       "timeouts": {
-        "submitReadyMs": 8000,
-        "submitConfirmMs": 10000,
-        "emptyResponseMs": 90000
+        "submitReadyMs": 8000
       },
       "modelLabel": {
         "selector": "button[data-testid=\"model-selector-dropdown\"]"
@@ -187,9 +170,6 @@
         "kind": "click",
         "selector": "button[aria-label=\"Enviar mensaje\"]"
       },
-      "responseRoot": {
-        "selector": "infinite-scroller[data-test-id=\"chat-history-container\"]"
-      },
       "assistantMessage": {
         "selector": "structured-content-container.model-response-text, #extended-response-markdown-content",
         "pick": "last",
@@ -208,8 +188,6 @@
       },
       "timeouts": {
         "submitReadyMs": 8000,
-        "submitConfirmMs": 30000,
-        "emptyResponseMs": 90000,
         "composerMs": 45000
       },
       "modelLabel": {
@@ -240,9 +218,6 @@
         "kind": "click",
         "selector": "button[data-testid=\"chat-submit\"]"
       },
-      "responseRoot": {
-        "selector": "main"
-      },
       "assistantMessage": {
         "selector": "[data-testid=\"assistant-message\"] [data-response-markdown]",
         "pick": "last",
@@ -256,8 +231,6 @@
       },
       "timeouts": {
         "submitReadyMs": 8000,
-        "submitConfirmMs": 30000,
-        "emptyResponseMs": 90000,
         "composerMs": 45000
       },
       "modelLabel": {
@@ -283,12 +256,13 @@
         "kind": "click",
         "selector": "button[type=\"submit\"].focus-ring, button[aria-label=\"Enviar\"]"
       },
-      "responseRoot": {
-        "selector": "main"
-      },
       "assistantMessage": {
         "selector": "div.markdown-container-style.max-w-none",
         "pick": "last"
+      },
+      "bloquesSvg": {
+        "selector": "div.markdown-fenced-code-root img[src^=\"data:image/svg+xml\"]",
+        "atributo": "src"
       },
       "canvas": {
         "mensaje": "[data-message-author-role=\"assistant\"]",
@@ -302,8 +276,6 @@
       },
       "timeouts": {
         "submitReadyMs": 8000,
-        "submitConfirmMs": 30000,
-        "emptyResponseMs": 90000,
         "composerMs": 45000
       },
       "modelLabel": {
@@ -335,9 +307,6 @@
         "kind": "click",
         "selector": "button.send-button, button[aria-label=\"Send\"], button[aria-label=\"Enviar\"]"
       },
-      "responseRoot": {
-        "selector": "main"
-      },
       "assistantMessage": {
         "selector": "div.qwen-chat-message.qwen-chat-message-assistant",
         "pick": "last",
@@ -352,8 +321,6 @@
       },
       "timeouts": {
         "submitReadyMs": 8000,
-        "submitConfirmMs": 30000,
-        "emptyResponseMs": 90000,
         "composerMs": 45000
       },
       "modelLabel": {
@@ -377,9 +344,6 @@
         "kind": "key",
         "key": "Enter"
       },
-      "responseRoot": {
-        "selector": "main"
-      },
       "assistantMessage": {
         "selector": "div.chat-content-item.chat-content-item-assistant",
         "pick": "last",
@@ -395,8 +359,6 @@
       },
       "timeouts": {
         "submitReadyMs": 8000,
-        "submitConfirmMs": 30000,
-        "emptyResponseMs": 90000,
         "composerMs": 45000
       },
       "archivos": {
@@ -425,9 +387,6 @@
         "kind": "click",
         "selector": "div.ds-button.ds-button--primary"
       },
-      "responseRoot": {
-        "selector": "main"
-      },
       "assistantMessage": {
         "selector": "div.ds-markdown.ds-assistant-message-main-content",
         "pick": "last"
@@ -438,8 +397,6 @@
       },
       "timeouts": {
         "submitReadyMs": 8000,
-        "submitConfirmMs": 30000,
-        "emptyResponseMs": 90000,
         "composerMs": 45000
       },
       "limiteArchivoBytes": 90000
@@ -468,12 +425,6 @@
             "boton": "[role=\"menuitem\"]",
             "texto": "Descargar como PDF"
           }
-        ],
-        "dependeDelIdioma": [
-          "button[aria-haspopup=\"menu\"][aria-label=\"Descargar\"]",
-          "texto «Descargar como imagen»",
-          "button[aria-label=\"Opciones de artefacto\"]",
-          "textos «Descargar como Markdown» y «Descargar como PDF»"
         ]
       },
       "newConversationUrl": "https://www.perplexity.ai/",
@@ -486,9 +437,6 @@
         "kind": "click",
         "selector": "button[aria-label=\"Enviar\"], button[aria-label=\"Submit\"]"
       },
-      "responseRoot": {
-        "selector": "main"
-      },
       "assistantMessage": {
         "selector": "div.prose",
         "pick": "last"
@@ -498,9 +446,7 @@
         "quiescenceMs": 20000
       },
       "timeouts": {
-        "submitReadyMs": 8000,
-        "submitConfirmMs": 30000,
-        "emptyResponseMs": 90000
+        "submitReadyMs": 8000
       },
       "userMessage": {
         "selector": "[data-message-bubble=\"right\"]",
@@ -525,7 +471,6 @@
           }
         ]
       },
-      "nombre": "Muse",
       "newConversationUrl": "https://muse.ai/",
       "nuevaConversacion": {
         "boton": "[data-testid=\"hatch-chat-compose\"]"
@@ -543,9 +488,6 @@
         "selector": "[data-hatch-avatar-interaction]",
         "esperaMs": 3000
       },
-      "responseRoot": {
-        "selector": "[data-hatch-vt-pane=chat-feed]"
-      },
       "assistantMessage": {
         "selector": "[data-message-role=assistant]",
         "pick": "todosDesdeUsuario"
@@ -560,8 +502,6 @@
       },
       "timeouts": {
         "submitReadyMs": 8000,
-        "submitConfirmMs": 30000,
-        "emptyResponseMs": 90000,
         "composerMs": 45000
       }
     },
@@ -575,9 +515,6 @@
       "submit": {
         "kind": "click",
         "selector": "button[data-testid=\"search-button\"]"
-      },
-      "responseRoot": {
-        "selector": "main"
       },
       "assistantMessage": {
         "selector": "main article .prose",
@@ -603,8 +540,6 @@
       },
       "timeouts": {
         "submitReadyMs": 8000,
-        "submitConfirmMs": 30000,
-        "emptyResponseMs": 90000,
         "composerMs": 45000
       }
     }
