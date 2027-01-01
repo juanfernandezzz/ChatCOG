@@ -1,8 +1,83 @@
-//! The part of ChatCOG that is proved, not just tested: `cargo verus verify` checks it in CI. It also builds with a
-//! plain `cargo build`, so the code that is proved is the code that ships.
+//! The part of ChatCOG that is proved, not just tested: `cargo verus verify --features proof` checks it in CI. Verus is
+//! only there for that: without the feature this is plain Rust with no dependencies, and [`join`] is the same function
+//! that was proved.
 
+// The contract of the loop is an attribute on a statement, which stable Rust does not take; Verus does.
+#![cfg_attr(feature = "proof", feature(proc_macro_hygiene))]
+
+#[cfg(all(verus_only, not(feature = "proof")))]
+compile_error!("cargo verus needs --features proof: without it there is nothing to prove");
+
+#[cfg(feature = "proof")]
 use vstd::prelude::*;
 
+/// Joins the answers, each one a (label, answer) pair, into one text. Proved: the text is exactly the labelled
+/// answers in the given order; every answer is there whole, and each one ends before the next one starts.
+#[cfg_attr(feature = "proof", verus_spec(out =>
+    ensures
+        out@ == joined(parts@, parts@.len()),
+        forall|k: int|
+            #![trigger start(parts@, k)]
+            0 <= k < parts@.len() ==> 0 <= start(parts@, k) && start(parts@, k) + parts@[k].1@.len() <= out@.len()
+                && out@.subrange(start(parts@, k), start(parts@, k) + parts@[k].1@.len()) == parts@[k].1@,
+        forall|k: int|
+            #![trigger start(parts@, k)]
+            0 <= k < parts@.len() - 1 ==> start(parts@, k) + parts@[k].1@.len() < start(parts@, k + 1),
+))]
+pub fn join(parts: &[(&[u8], &[u8])]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut i: usize = 0;
+    #[cfg_attr(feature = "proof", verus_spec(
+        invariant
+            i <= parts@.len(),
+            out@ == joined(parts@, i as nat),
+        decreases parts@.len() - i,
+    ))]
+    while i < parts.len() {
+        #[cfg(feature = "proof")]
+        proof_decl! {
+            let ghost before = out@;
+        }
+        if i > 0 {
+            out.push(b'\n');
+            out.push(b'\n');
+        }
+        out.push(b'=');
+        out.push(b'=');
+        out.push(b'=');
+        out.push(b' ');
+        out.extend_from_slice(parts[i].0);
+        out.push(b' ');
+        out.push(b'=');
+        out.push(b'=');
+        out.push(b'=');
+        out.push(b'\n');
+        out.extend_from_slice(parts[i].1);
+        #[cfg(feature = "proof")]
+        proof! {
+            assert(out@ =~= before + gap(i as int) + open() + parts@[i as int].0@ + close() + parts@[i as int].1@);
+        }
+        i += 1;
+    }
+    #[cfg(feature = "proof")]
+    proof! {
+        assert forall|k: int| #![trigger start(parts@, k)] 0 <= k < parts@.len() implies 0 <= start(parts@, k)
+            && start(parts@, k) + parts@[k].1@.len() <= out@.len() && out@.subrange(
+            start(parts@, k),
+            start(parts@, k) + parts@[k].1@.len(),
+        ) == parts@[k].1@ by {
+            prefix(parts@, k + 1, parts@.len() as int);
+            let upto = joined(parts@, (k + 1) as nat);
+            let (a, b) = (start(parts@, k), start(parts@, k) + parts@[k].1@.len());
+            assert(upto.len() == b);
+            assert(upto.subrange(a, b) =~= parts@[k].1@);
+            assert(out@.subrange(a, b) =~= out@.subrange(0, b).subrange(a, b));
+        }
+    }
+    out
+}
+
+#[cfg(feature = "proof")]
 verus! {
 
 /// "=== "
@@ -40,65 +115,6 @@ pub open spec fn start(parts: Seq<(&[u8], &[u8])>, k: int) -> int {
     (joined(parts, k as nat).len() + gap(k).len() + open().len() + parts[k].0@.len() + close().len()) as int
 }
 
-/// Joins the answers, each one a (label, answer) pair, into one text. Proved: the text is exactly the labelled
-/// answers in the given order; every answer is there whole, and each one ends before the next one starts.
-pub fn join(parts: &[(&[u8], &[u8])]) -> (out: Vec<u8>)
-    ensures
-        out@ == joined(parts@, parts@.len()),
-        forall|k: int|
-            #![trigger start(parts@, k)]
-            0 <= k < parts@.len() ==> 0 <= start(parts@, k) && start(parts@, k) + parts@[k].1@.len() <= out@.len()
-                && out@.subrange(start(parts@, k), start(parts@, k) + parts@[k].1@.len()) == parts@[k].1@,
-        forall|k: int|
-            #![trigger start(parts@, k)]
-            0 <= k < parts@.len() - 1 ==> start(parts@, k) + parts@[k].1@.len() < start(parts@, k + 1),
-{
-    let mut out: Vec<u8> = Vec::new();
-    let mut i: usize = 0;
-    while i < parts.len()
-        invariant
-            i <= parts@.len(),
-            out@ == joined(parts@, i as nat),
-        decreases parts@.len() - i,
-    {
-        let ghost before = out@;
-        if i > 0 {
-            out.push(b'\n');
-            out.push(b'\n');
-        }
-        out.push(b'=');
-        out.push(b'=');
-        out.push(b'=');
-        out.push(b' ');
-        out.extend_from_slice(parts[i].0);
-        out.push(b' ');
-        out.push(b'=');
-        out.push(b'=');
-        out.push(b'=');
-        out.push(b'\n');
-        out.extend_from_slice(parts[i].1);
-        proof {
-            assert(out@ =~= before + gap(i as int) + open() + parts@[i as int].0@ + close() + parts@[i as int].1@);
-        }
-        i += 1;
-    }
-    proof {
-        assert forall|k: int| #![trigger start(parts@, k)] 0 <= k < parts@.len() implies 0 <= start(parts@, k)
-            && start(parts@, k) + parts@[k].1@.len() <= out@.len() && out@.subrange(
-            start(parts@, k),
-            start(parts@, k) + parts@[k].1@.len(),
-        ) == parts@[k].1@ by {
-            prefix(parts@, k + 1, parts@.len() as int);
-            let upto = joined(parts@, (k + 1) as nat);
-            let (a, b) = (start(parts@, k), start(parts@, k) + parts@[k].1@.len());
-            assert(upto.len() == b);
-            assert(upto.subrange(a, b) =~= parts@[k].1@);
-            assert(out@.subrange(a, b) =~= out@.subrange(0, b).subrange(a, b));
-        }
-    }
-    out
-}
-
 /// What is already joined does not change when more answers are added.
 proof fn prefix(parts: Seq<(&[u8], &[u8])>, m: int, n: int)
     requires
@@ -117,6 +133,13 @@ proof fn prefix(parts: Seq<(&[u8], &[u8])>, m: int, n: int)
     } else {
         assert(joined(parts, n as nat).subrange(0, joined(parts, m as nat).len() as int) =~= joined(parts, m as nat));
     }
+}
+
+/// Calls `join` by its contract. Verus does not prove what has no contract and does not say so: if `join` lost its own,
+/// this would not verify.
+fn join_is_proved(parts: &[(&[u8], &[u8])]) {
+    let out = join(parts);
+    assert(out@ == joined(parts@, parts@.len()));
 }
 
 } // verus!

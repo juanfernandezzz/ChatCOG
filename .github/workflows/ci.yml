@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: nothing is assumed in the proved crate
         run: |
-          if grep -rnE 'assume\s*\(|admit\s*\(|external_body|verifier::external|external_fn_specification|assume_specification|exec_allows_no_decreases_clause' crates/chatcog-verified > "$RUNNER_TEMP/assumed.txt"; then
+          if grep -rnE 'assume\s*\(|admit\s*\(|external_body|verifier::external|verus_verify\s*\(\s*external|external_fn_specification|assume_specification|exec_allows_no_decreases_clause' crates/chatcog-verified > "$RUNNER_TEMP/assumed.txt"; then
             while IFS=: read -r f l _; do
               echo "::error file=$f,line=$l::assume, admit, external_body and the like are not allowed in a proved crate"
             done < "$RUNNER_TEMP/assumed.txt"
@@ -57,7 +57,7 @@ jobs:
       - name: cargo verus verify
         run: |
           echo "::add-matcher::.github/verus-matcher.json"
-          cargo verus verify -p chatcog-verified
+          cargo verus verify -p chatcog-verified --features proof
 
   # The engine alone, with plain cargo: its tests, its build for Android and what it may not bring in.
   # tests/pages.rs runs the page scripts in the Chrome that the runner brings.
@@ -68,11 +68,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup update stable && rustup target add aarch64-linux-android
-      - name: the engine brings no user interface
+      - name: the engine brings no user interface and no Verus
         run: |
           cargo tree --locked -p chatcog -e normal,build,dev --target all --prefix none > "$RUNNER_TEMP/tree.txt"
           grep -q '^chatcog ' "$RUNNER_TEMP/tree.txt"
-          if cut -d' ' -f1 "$RUNNER_TEMP/tree.txt" | sort -u | grep -xE '(i-)?slint(-.*)?|typst(-.*)?|winit|egui|iced|bevy' > "$RUNNER_TEMP/extra.txt"; then
+          if cut -d' ' -f1 "$RUNNER_TEMP/tree.txt" | sort -u | grep -xE '(i-)?slint(-.*)?|typst(-.*)?|winit|egui|iced|bevy|vstd|verus_.*' > "$RUNNER_TEMP/extra.txt"; then
             echo "::error file=crates/chatcog/Cargo.toml::the engine cannot depend on: $(tr '\n' ' ' < "$RUNNER_TEMP/extra.txt")"
             exit 1
           fi
