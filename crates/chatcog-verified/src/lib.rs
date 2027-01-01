@@ -1,7 +1,7 @@
-//! The part of ChatCOG that is proved, not just tested: `cargo verus verify --features proof` checks it in CI. Verus is
-//! only there for that: without the feature this is plain Rust with no dependencies, and [`join`] is the same function
-//! that was proved.
+//! The function with which ChatCOG joins the answers into one text, with no dependencies.
 
+// The part that is proved, not just tested: `cargo verus verify --features proof` checks it in CI. Verus is only there
+// for that: without the feature this is plain Rust, and `join` is the same function that was proved.
 // The contract of the loop is an attribute on a statement, which stable Rust does not take; Verus does.
 #![cfg_attr(feature = "proof", feature(proc_macro_hygiene))]
 

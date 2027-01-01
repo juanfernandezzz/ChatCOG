@@ -240,7 +240,7 @@ cargo test -p chatcog --test pages   # on Linux, the page scripts in a headless 
 cargo test -p chatcog        # on Windows it opens windows with test pages, never a provider
 ```
 
-The join of the answers is proved with [Verus](https://github.com/verus-lang/verus): only CI runs it, and your app never downloads it. The public API is in English; comments and private names inside the code are in Spanish.
+The public API is in English; comments and private names inside the code are in Spanish.
 
 ## Made with ChatCOG
 
