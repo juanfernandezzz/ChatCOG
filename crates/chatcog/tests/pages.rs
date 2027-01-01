@@ -456,3 +456,20 @@ fn the_names_of_the_engine_and_of_the_page_do_not_clash() {
         r#"[[],"object","de la pagina",3,"uno\n\ndos<svg/>",["image-1.svg"],true,"enviado-pulsado"]"#
     );
 }
+
+#[test]
+fn a_page_that_lost_its_script_refuses_before_the_button() {
+    // panel.rs toma este código por «no se envió».
+    let r = en_pagina(
+        &pagina("turnos.html"),
+        &["enviar"],
+        r##"
+        compositor.value = "hola";
+        const r = await enviar({ ...SPECS.glm, composer: { selector: "#compositor", kind: "textarea" }, submit: { kind: "click", selector: "#enviar" } }, "hola");
+        return [r.error, mensajes(), __chatcogSend.pedir("{")];"##,
+    );
+    assert!(
+        r.starts_with(r#"["send-without-page-script","","error:not-json:"#),
+        "{r}"
+    );
+}

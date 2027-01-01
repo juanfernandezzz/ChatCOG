@@ -679,6 +679,16 @@ pub struct AnswerFile {
     pub file: Result<PathBuf, FileProblem>,
 }
 
+/// Si la página contestó que no hizo el pedido: `tomado` dice si lo tomó, y `codigo`, con qué error terminó. Solo lo
+/// que enviar.js comprueba antes de pulsar; con cualquier otra respuesta el clic pudo ocurrir.
+fn sin_hacer(tomado: bool, codigo: &str) -> bool {
+    if tomado {
+        ["send-without-page-script", "expired"].contains(&codigo)
+    } else {
+        codigo.starts_with("error:")
+    }
+}
+
 /// The most files taken from one answer.
 pub const MAX_FILES: usize = 12;
 
@@ -1021,12 +1031,15 @@ impl Panel {
         }
         // Una página trabada puede correr esto cuando ya nadie lo espera: con esta hora sabe que no tiene que hacerlo.
         pedido.extend_from_slice(format!(",\"vence\":{}}}", vence_en(limite)).as_bytes());
-        // Desde aquí el clic pudo ocurrir aunque la respuesta falle.
+        // Desde aquí el clic pudo ocurrir aunque la respuesta falle, salvo que la página conteste que no lo hizo.
         pedido_hecho.set(true);
         let pedir = llamada("pedir", &String::from_utf8_lossy(&pedido), objeto);
         let r = ejecutar(&pedir).await?;
         if r != "\"ok\"" {
             let codigo = json::parse(&r).and_then(|v| texto_de(Some(&v)));
+            if sin_hacer(false, codigo.as_deref().unwrap_or_default()) {
+                pedido_hecho.set(false);
+            }
             if codigo.as_deref() == Some("error:expired:") {
                 return Err(vencida);
             }
@@ -1048,6 +1061,9 @@ impl Panel {
                 }
                 Some("error") => {
                     let codigo = texto_de(campo(&estado, "error")).unwrap_or_default();
+                    if sin_hacer(true, &codigo) {
+                        pedido_hecho.set(false);
+                    }
                     return Err(if codigo == "expired" {
                         vencida
                     } else {
@@ -1784,6 +1800,35 @@ fn texto_de(v: Option<&Value>) -> Option<String> {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn solo_lo_que_la_pagina_rechaza_antes_del_boton_no_se_hizo() {
+        for codigo in ["error:not-json:x", "error:expired:"] {
+            assert!(sin_hacer(false, codigo), "{codigo}");
+        }
+        for codigo in ["send-without-page-script", "expired"] {
+            assert!(sin_hacer(true, codigo), "{codigo}");
+            // La lista es la de enviar.js, y lo que sale después de pulsar no la usa.
+            let (antes, despues) = ENVIAR_JS
+                .split_once("// Salió si")
+                .expect("la comprobación");
+            assert!(antes.contains(&format!("new Error(\"{codigo}\")")));
+            assert!(!despues[..despues.find("const pedidos").unwrap()].contains("Error("));
+        }
+        // Sin respuesta, con una que no se entiende o con una falla de la página, no se sabe.
+        for codigo in ["", "undefined", "ok", "expired", "send-without-page-script"] {
+            assert!(!sin_hacer(false, codigo), "{codigo}");
+        }
+        for codigo in [
+            "",
+            "unknown-request:pedido-1",
+            "Cannot read properties of null",
+            "expired: x",
+            "error:expired:",
+        ] {
+            assert!(!sin_hacer(true, codigo), "{codigo}");
+        }
+    }
 
     #[test]
     fn se_pregunta_seguido_al_principio_y_cada_100_ms_en_una_operacion_larga() {

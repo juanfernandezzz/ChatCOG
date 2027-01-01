@@ -1352,6 +1352,32 @@ async fn perfiles(a: &mut Anotador, b: &Banco, p: &Panel) -> Res {
         &format!("{pegado:?}; {envio:?}"),
     );
 
+    // Si la página rechaza el pedido antes de pulsar, no se envió y se puede volver a pedir; si no contesta, no se sabe.
+    b.llevar("prueba-a", "turnos.html", SPEC_ENVIO).await?;
+    let pegado = b.pegar("prueba-a", &"hola".into(), ESPERA_PEGAR).await;
+    let mut envios = Vec::new();
+    for pedir in ["() => 'error:not-json:x'", "undefined"] {
+        p.run_script(&format!(
+            "window.__chatcogSend = {{ huella: 'chatcog-enviar', pedir: {pedir} }}; 'ok'"
+        ))
+        .await?;
+        envios.extend(b.enviar("prueba-a").await);
+        p.run_script("delete window.__chatcogSend; 'ok'").await?;
+    }
+    envios.extend(b.enviar("prueba-a").await);
+    a.anotar(
+        pegado.is_ok()
+            && matches!(
+                envios[..],
+                [
+                    SendOutcome::NotSent(NotSent::Failed(Error::RequestNotJson { .. })),
+                    SendOutcome::Unknown(_)
+                ]
+            ),
+        "un pedido rechazado antes del botón no se envió; uno sin respuesta no se sabe ni se repite",
+        &format!("{pegado:?}; {envios:?}"),
+    );
+
     // En las pruebas solo se envía en las páginas de prueba; en otro host se niega antes de tocar la página.
     b.llevar("prueba-a", "turnos.html", SPEC_ENVIO).await?;
     let pegado = b.pegar("prueba-a", &"x".into(), ESPERA_PEGAR).await;
