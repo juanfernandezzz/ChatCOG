@@ -1904,7 +1904,8 @@ async fn congelar(a: &mut Anotador, b: &Banco) -> Res {
         "leer la despierta, termina a tiempo y la página vuelve a dibujar",
         &format!("{ms} ms, {visto}, dibuja {dibuja}"),
     );
-    // Si el escritorio le da el teclado a esta ventana: el CI puede no dárselo.
+    // Si el escritorio le da el teclado a esta ventana, que el CI puede no dárselo. Solo lo conserva la página que se ve.
+    p.bring_to_front();
     p.focus()?;
     sleep(Duration::from_millis(300)).await?;
     let teclado_sin_congelar = p.run_script("document.hasFocus()").await?;

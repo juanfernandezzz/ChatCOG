@@ -7,6 +7,8 @@ window.__chatcogMarkdown ??= (() => {
     const CON_BLOQUES = "p, div, li, pre, table, blockquote, h1, h2, h3, h4, h5, h6";
     // «10<sup>-3</sup>»: Markdown no tiene otra forma, y así no se pega al número de al lado.
     const INDICES = { SUP: "sup", SUB: "sub" };
+    // En el texto de un enlace: lo escapado, el código y cada corchete suelto.
+    const APARTE = /\\[^]|(`+)[^]*?\1(?!`)|[[\]]/g;
     const INDICES_MATHML = { msup: ["sup"], msub: ["sub"], msubsup: ["sub", "sup"] };
     // Los saltos que esperan a que haya algo más que escribir, del más débil al más fuerte.
     const LINEA = 1, CORTE = 2, PARRAFO = 3;
@@ -180,6 +182,11 @@ window.__chatcogMarkdown ??= (() => {
         const t = (codigos.length ? codigos.map(lineas).join("\n") : lineas(el)).replace(/\n+$/, "");
         return { t, l: lenguaje(codigos[0], el, el.parentElement) };
     }
+    // Un <code> de varias líneas es un bloque aunque no esté en un <pre>; con texto al lado, un salto sin <br> es un espacio.
+    function enBloque(s, el) {
+        return s.corte === null && s.puestas.length === 0 && /\S\s*\n\s*\S/.test(lineas(el))
+            && (!!el.querySelector("br") || el.parentElement?.textContent?.trim() === el.textContent?.trim());
+    }
     function tabla(s, el) {
         const filas = [];
         // Cuántas filas más ocupa la celda de arriba en cada columna.
@@ -273,6 +280,8 @@ window.__chatcogMarkdown ??= (() => {
         }
         // Un medio es «1/2», no «12».
         else if (tag === "mfrac") {
+            // «1 1/2», no «11/2».
+            s.espacio ||= /\d$/.test(s.partes.at(-1) ?? "");
             const partes = Array.from(el.children, (h) => enLinea(h, " ", [], recorrer));
             s.crudo(partes.map((p) => /^[\p{L}\p{N}.,]*$/u.test(p) ? p : `(${p})`).join("/"));
         }
@@ -287,13 +296,12 @@ window.__chatcogMarkdown ??= (() => {
             let t = ["http:", "https:", "mailto:"].includes(el.protocol) ? enLinea(el, " ", s.puestas) : "";
             if (!t)
                 return hijos();
-            // Un corchete sin su pareja cortaría el enlace.
-            if (!t.includes("`") && /[[\]]/.test(t.replace(/\[[^[\]]*\]/g, "")))
-                t = t.replace(/(?<!\\)[[\]]/g, "\\$&");
+            // Un corchete sin su pareja cortaría el enlace; los del código y los ya escapados no cuentan.
+            if (/[[\]]/.test(t.replace(APARTE, (m) => m === "[" || m === "]" ? m : "").replace(/\[[^[\]]*\]/g, "")))
+                t = t.replace(APARTE, (m) => m === "[" || m === "]" ? `\\${m}` : m);
             s.crudo(`[${t}](${/[()]/.test(el.href) ? `<${el.href}>` : el.href})`);
         }
-        // Un <code> de varias líneas es un bloque aunque no esté en un <pre>.
-        else if (tag === "PRE" || /\bcm-content\b/.test(clase) || tag === "CODE" && s.corte === null && /\S\s*\n\s*\S/.test(lineas(el))) {
+        else if (tag === "PRE" || /\bcm-content\b/.test(clase) || tag === "CODE" && enBloque(s, el)) {
             const { t, l } = bloqueDeCodigo(el);
             if (t.trim() === "")
                 return;

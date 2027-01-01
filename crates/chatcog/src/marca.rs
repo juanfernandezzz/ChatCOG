@@ -21,8 +21,14 @@ fn sin_final(t: &[u16], sobra: impl Fn(u16) -> bool) -> &[u16] {
     &t[..t.iter().rposition(|&u| !sobra(u)).map_or(0, |i| i + 1)]
 }
 
-fn de_palabra(u: u16) -> bool {
-    char::from_u32(u.into()).is_some_and(char::is_alphanumeric)
+/// Dos letras de la misma palabra: «BACKEND», y no «ListoFIN», que son dos tramos que la página pegó, ni «答案FIN».
+fn misma_palabra(a: u16, b: u16) -> bool {
+    let (Some(a), Some(b)) = (char::from_u32(a.into()), char::from_u32(b.into())) else {
+        return false;
+    };
+    [char::is_lowercase, char::is_uppercase, char::is_numeric]
+        .iter()
+        .any(|clase| clase(a) && clase(b))
 }
 
 /// Dónde empieza la marca, si `t` termina justo con ella y no es el final de una palabra («BACKEND» con «END»). Los espacios no cuentan, y tampoco la barra con la que Markdown
@@ -40,7 +46,7 @@ fn donde(t: &[u16], marca: &[u16]) -> Option<usize> {
             }
         }
     }
-    let en_palabra = i > 0 && i < t.len() && de_palabra(t[i - 1]) && de_palabra(t[i]);
+    let en_palabra = i > 0 && i < t.len() && misma_palabra(t[i - 1], t[i]);
     (i < t.len() && !en_palabra).then_some(i)
 }
 
@@ -122,6 +128,11 @@ mod tests {
             // El final de una palabra no es la marca.
             ("Corrige el BACKEND", "END", None),
             ("Un DELFIN", "**FIN**", None),
+            ("el delfin", "fin", None),
+            ("Son 1234", "34", None),
+            ("ListoFIN", "FIN", Some("Listo")),
+            ("答案是四FIN", "FIN", Some("答案是四")),
+            ("好的完", "完", Some("好的")),
             // Solo la última de dos.
             ("a [[FIN]] b [[FIN]]", "[[FIN]]", Some("a [[FIN]] b")),
             ("Son 42 FIN", "FIN", Some("Son 42")),

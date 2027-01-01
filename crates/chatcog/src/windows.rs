@@ -164,7 +164,9 @@ pub(crate) fn al_fallar(
         // Una página que tarda (UNRESPONSIVE) no se recarga sola; perdería el borrador.
         if tipo == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
             caidas.renderer.set(caidas.renderer.get() + 1);
-            caidas.congelada.set(false);
+            if caidas.congelada.replace(false) {
+                caidas.por_mostrar.set(true);
+            }
             if let Some(v) = vista {
                 // SAFETY: la vista que manda el evento es válida mientras dura el evento.
                 unsafe { v.Reload()? };

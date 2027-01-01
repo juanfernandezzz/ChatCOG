@@ -302,6 +302,9 @@ fn the_markdown_keeps_what_an_odd_page_gives() {
             '<a href="https://a.test/">ver [1</a> <a href="https://a.test/">[2]</a>',
             '<div><code class="language-py">def f():\n    return 1</code></div>',
             "<p>usa <code>a = 1<br>b = 2</code></p>",
+            "<p>usa <code>npm\ninstall</code> ya, <b><code>a\nb</code></b></p>",
+            '<a href="https://a.test/">ver [1 <code>x[</code> a\\[b]</a>',
+            "<p><math><mn>1</mn><mfrac><mn>1</mn><mn>2</mn></mfrac></math></p>",
             '<pre><div class="cm-content"><code>x = 1</code></div></pre>',
             "<p>Total<br>=</p>",
         ].map(md);"##,
@@ -324,6 +327,9 @@ fn the_markdown_keeps_what_an_odd_page_gives() {
             r"[ver \[1](https://a.test/) [[2]](https://a.test/)",
             "```py\ndef f():\n    return 1\n```",
             "usa\n\n```\na = 1\nb = 2\n```",
+            "usa `npm install` ya, **`a b`**",
+            r"[ver \[1 `x[` a\\\[b\]](https://a.test/)",
+            "1 1/2",
             "```\nx = 1\n```",
             "Total  \n\\=",
         ]
@@ -335,7 +341,7 @@ fn an_answer_without_markdown_still_gives_its_text() {
     // Un elemento que la conversión no puede leer; con el canvas, el Markdown a medias tampoco va.
     let r = en_pagina(
         r#"<div class="respuesta"><mark>hola</mark></div><button class="abrir">Ver</button><div id="lienzo">Informe</div>"#,
-        PAGINA,
+        &["markdown", "pagina", "leer-todos"],
         r##"
         const leerAtributo = Element.prototype.getAttribute;
         Element.prototype.getAttribute = function (n) { if (this.tagName === "MARK") throw new Error("no"); return leerAtributo.call(this, n); };
@@ -343,9 +349,14 @@ fn an_answer_without_markdown_still_gives_its_text() {
         const sola = await pedir("__chatcog", "leer", spec);
         const canvas = { mensaje: "body", abrir: ".abrir", contenido: "#lienzo", cerrar: ".cerrar" };
         const con = await pedir("__chatcog", "leer", { ...spec, canvas });
-        return [sola.text, sola.markdown, con.text, con.markdown];"##,
+        document.body.insertAdjacentHTML("afterbegin", '<div class="usuario">a</div><div class="respuesta">uno</div>');
+        const todas = await pedir("__chatcogAll", "leer", { ...spec, userMessage: { selector: ".usuario" } });
+        return [sola.text, sola.markdown, con.text, con.markdown, todas.text, todas.markdown];"##,
     );
-    assert_eq!(r, r#"["hola",null,"hola\n\nInforme",null]"#);
+    assert_eq!(
+        r,
+        r#"["hola",null,"hola\n\nInforme",null,"uno\n\nhola",null]"#
+    );
 }
 
 #[test]

@@ -87,6 +87,8 @@ struct Participante {
     panel: Option<Rc<Panel>>,
     pegado: Option<Pegado>,
     enviado: bool,
+    /// A lo que se envió ya le contestaron, o se abrió otro chat: no hay nada que esperar.
+    contestado: bool,
     estado: Option<PageState>,
     /// Sube con cada pegado: un estado pedido antes de pegar no dice que la respuesta nueva terminó.
     vuelta: u64,
@@ -107,6 +109,7 @@ impl Participante {
     /// Se envió y el chat todavía tiene `respuestas`, las mismas de antes: la que viene aún no empezó.
     fn espera_respuesta(&self, respuestas: i64) -> bool {
         self.enviado
+            && !self.contestado
             && self
                 .pegado
                 .as_ref()
@@ -125,11 +128,12 @@ impl Participante {
                 .as_ref()
                 .is_some_and(|(_, cola)| sin_marca(cola, marca).is_some());
         self.estado = estado.map(|(e, _)| e);
+        self.contestado |= self.con_respuesta().is_some();
     }
 
     fn pegar(&mut self, pegado: Pegado) {
         self.pegado = Some(pegado);
-        self.enviado = false;
+        (self.enviado, self.contestado) = (false, false);
         self.vuelta += 1;
     }
 }
@@ -367,6 +371,7 @@ impl Gateway {
                     _ => 0,
                 };
                 if vacias >= LECTURAS_VACIAS {
+                    self.con(id, |p| p.contestado = true);
                     return Ok(());
                 }
                 sleep(ENTRE_LECTURAS)
@@ -902,6 +907,16 @@ mod tests {
         p.enviado = true;
         assert!(p.espera_respuesta(1));
         assert!(!p.espera_respuesta(2), "ya contesta");
+        // Contestó, y después la persona abrió un chat más corto.
+        let estado = PageState {
+            generating: None,
+            finished: None,
+            zoom: None,
+            messages: 3,
+            answers: 2,
+        };
+        p.anotar(Some((estado, Text::default())), p.vuelta, &Text::default());
+        assert!(!p.espera_respuesta(0));
     }
 
     #[test]

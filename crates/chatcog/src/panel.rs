@@ -459,6 +459,8 @@ pub(crate) struct Caidas {
     pub(crate) navegador: Cell<bool>,
     /// Se pidió congelar la página y nada la descongeló después. Va aquí porque la que se recarga tras una caída ya no lo está.
     pub(crate) congelada: Cell<bool>,
+    /// Cayó congelada: la que se recargó sigue oculta para Chromium hasta que se la muestre de nuevo.
+    pub(crate) por_mostrar: Cell<bool>,
 }
 
 /// El tipo de ProcessFailed como lo nombra WebView2 (COREWEBVIEW2_PROCESS_FAILED_KIND).
@@ -1430,7 +1432,8 @@ impl Panel {
 
     /// Lo primero de toda operación sobre la página. No espera: lo que venga después llega después.
     pub(crate) fn descongelar(&self) {
-        if self.caidas.congelada.replace(false)
+        let congelada = self.caidas.congelada.replace(false);
+        if (self.caidas.por_mostrar.replace(false) || congelada)
             && let Err(e) = windows::descongelar(&self.webview)
         {
             eprintln!("The page could not be unfrozen: {e}");
