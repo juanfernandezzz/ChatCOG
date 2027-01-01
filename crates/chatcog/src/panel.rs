@@ -15,6 +15,7 @@ use wry::{Rect, WebContext, WebView, WebViewBuilder};
 
 use crate::error::Error;
 use crate::json::{self, Value};
+use crate::marca::{sin_marca, sin_marca_del_mensaje};
 use crate::reply::{Reply, ReplySender, channel, dentro_de, sleep};
 use crate::{Text, only_adds_spaces, windows};
 
@@ -1676,8 +1677,9 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
     }
 
     /// La respuesta con su html crudo y, si el informe está en un
-    /// iframe, el informe a continuación. Un fallo queda en el error de la lectura.
-    pub(crate) async fn leer(&self, id: &str, spec: &Spec) -> Reading {
+    /// iframe, el informe a continuación. Un fallo queda en el error de la lectura. La `marca` con la que termina el mensaje
+    /// sale antes de juntarlo con lo que sigue; la del final de todo la quita quien llama.
+    pub(crate) async fn leer(&self, id: &str, spec: &Spec, marca: &Text) -> Reading {
         let con_fallo = |e: Error| Reading {
             generating: Some(false),
             problem: Some(e),
@@ -1691,9 +1693,17 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
             Some(Value::Text(t)) => Some(t.clone()),
             _ => None,
         };
+        let fin = |i: usize| match campo(&j, "finDelMensaje") {
+            Some(Value::List(l)) => l.get(i).and_then(|n| entero_de(Some(n))),
+            _ => None,
+        };
+        let sin_marca_del_mensaje = |t, i| {
+            let hasta = fin(i).and_then(|n| usize::try_from(n).ok());
+            sin_marca_del_mensaje(t, marca, hasta)
+        };
         let mut l = Reading {
-            text: t("text").unwrap_or_default(),
-            markdown: t("markdown"),
+            text: sin_marca_del_mensaje(t("text").unwrap_or_default(), 0),
+            markdown: t("markdown").map(|m| sin_marca_del_mensaje(m, 1)),
             generating: bool_de(campo(&j, "generating")),
             completion_kind: texto_de(campo(&j, "completionKind")),
             quiescence_ms: entero_de(campo(&j, "quiescenceMs")),
@@ -1735,6 +1745,8 @@ return { x: Math.round(r.left + r.width / 2), y: Math.round((arriba + abajo) / 2
             Err(e) => con_fallo(e),
             Ok(Some((texto, markdown, html))) if !en_blanco(&texto) => {
                 let tras = |antes: &Text, informe: Text| {
+                    let corto = sin_marca(antes, marca);
+                    let antes = corto.as_ref().unwrap_or(antes);
                     if en_blanco(antes) {
                         informe
                     } else {

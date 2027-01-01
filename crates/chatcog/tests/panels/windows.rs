@@ -1105,6 +1105,23 @@ async fn iframe_de_otro_origen(a: &mut Anotador, b: &Banco) -> Res {
         "el Markdown trae también el informe del iframe",
         &format!("markdown \"{markdown}\""),
     );
+    // Lo último del mensaje hace de marca: sale de ahí, y el informe sigue.
+    let junto = |t: &str| {
+        t.split_once("\n\nINFORME DE PRUEBA")
+            .map(|(m, _)| m.trim_end().to_string())
+    };
+    let mensaje = junto(&texto).unwrap_or_default();
+    let marca = mensaje.split_whitespace().last().unwrap_or_default();
+    b.web.expect_mark("prueba-i", &marca.into());
+    let l = b.leer("prueba-i").await;
+    b.web.expect_mark("prueba-i", &"".into());
+    let sin = junto(&txt(Some(&l.text)));
+    a.anotar(
+        !marca.is_empty()
+            && sin.as_deref() == Some(mensaje[..mensaje.len() - marca.len()].trim_end()),
+        "la marca del mensaje sale aunque le siga el informe",
+        &format!("marca {marca}, queda {sin:?}"),
+    );
     // Sin ese iframe, la burbuja sola no pasa por respuesta.
     b.describir("prueba-i", "chatgpt.html", &real)?;
     let l = b.leer("prueba-i").await;
@@ -2043,6 +2060,29 @@ async fn marca_del_final(a: &mut Anotador, b: &Banco) -> Res {
             && txt(Some(&sin_pedirla.text)).contains("[[FIN]]"),
         "la marca del final se ve y sale solo del texto",
         &format!("antes {previa}, después {con}, {leida:?}, sin marca {sin_pedirla:?}"),
+    );
+    // Con un canvas después del mensaje, y otra marca al final de todo.
+    p.run_script(
+        "document.body.insertAdjacentHTML('beforeend', '<button id=\"ver\">Ver</button><div id=\"lienzo\"><p>Lienzo</p><p>[[FIN]]</p></div>'); 'ok'",
+    )
+    .await?;
+    let canvas =
+        json::parse(r##"{"mensaje":"body","abrir":"#ver","contenido":"#lienzo","cerrar":"#no"}"##)
+            .ok_or("el canvas")?;
+    b.describir(
+        id,
+        "turnos.html",
+        &con_campo(SPEC_ENVIO, &["canvas"], canvas)?,
+    )?;
+    b.web.expect_mark(id, &"[[FIN]]".into());
+    let leida = b.leer(id).await;
+    let (texto, markdown) = (txt(Some(&leida.text)), txt(leida.markdown.as_ref()));
+    a.anotar(
+        [&texto, &markdown].iter().all(|t| {
+            t.starts_with("Una respuesta") && t.trim_end().ends_with("Lienzo") && !t.contains("FIN")
+        }),
+        "la marca del mensaje sale aunque le siga un canvas",
+        &format!("{texto:?}, {markdown:?}"),
     );
     b.web.close(id);
     Ok(())

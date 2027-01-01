@@ -98,9 +98,38 @@ pub(crate) fn sin_marca(texto: &Text, marca: &Text) -> Option<Text> {
     Some(Text::from_utf16(&queda))
 }
 
+/// El texto de un mensaje al que le sigue un canvas: sin la marca con la que termina el mensaje, que mide `hasta`.
+pub(crate) fn sin_marca_del_mensaje(texto: Text, marca: &Text, hasta: Option<usize>) -> Text {
+    let t = texto.to_utf16();
+    let Some((mensaje, resto)) = hasta.and_then(|n| t.split_at_checked(n)) else {
+        return texto;
+    };
+    let Some(mensaje) = sin_marca(&Text::from_utf16(mensaje), marca) else {
+        return texto;
+    };
+    Text::from_utf16(&[mensaje.to_utf16(), resto.to_vec()].concat())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_marca_del_mensaje_sale_aunque_despues_venga_un_canvas() {
+        let quita = |texto: &str, hasta: usize| {
+            let t = sin_marca_del_mensaje(texto.into(), &"[[FIN]]".into(), Some(hasta));
+            t.to_string_lossy().into_owned()
+        };
+        let mensaje = "Está [[FIN]] aquí 🙂.\n[[FIN]]\n";
+        let junto = format!("{mensaje}\n\nLienzo");
+        assert_eq!(
+            quita(&junto, mensaje.encode_utf16().count()),
+            "Está [[FIN]] aquí 🙂.\n\nLienzo"
+        );
+        // Sin la marca al final del mensaje, o con un largo que no es, queda igual.
+        assert_eq!(quita(&junto, 4), junto);
+        assert_eq!(quita(&junto, 999), junto);
+    }
 
     fn quita(texto: &str, marca: &str) -> Option<String> {
         sin_marca(&texto.into(), &marca.into()).map(|t| t.to_string_lossy().into_owned())

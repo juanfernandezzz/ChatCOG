@@ -374,13 +374,18 @@ fn the_markdown_joins_the_same_parts_as_the_text() {
         document.getElementById("vacia").remove();
         const canvas = { mensaje: ".turno", abrir: ".abrir", contenido: "#lienzo", cerrar: ".cerrar" };
         const una = await leer({ ...spec, canvas });
-        return [todas.text, todas.markdown, una.text, una.markdown];"##,
+        const mensaje = [una.text, una.markdown].map((t, i) => t.slice(0, una.finDelMensaje[i]));
+        return [todas.text, todas.markdown, una.text, una.markdown, ...mensaje, `${todas.finDelMensaje}`];"##,
     );
     let esperado = [
         "Uno\n<svg/>\n\nDos",
         "Uno\n\n```svg\n<svg/>\n```\n\n**Dos**",
         "Dos\n\nInforme",
         "**Dos**\n\n# Informe",
+        // Hasta donde se busca la marca del final.
+        "Dos",
+        "**Dos**",
+        "null",
     ];
     let mut b = Vec::new();
     json::write(

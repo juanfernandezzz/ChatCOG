@@ -647,13 +647,14 @@ impl Gateway {
     }
 
     /// Reads the answers of these ids, all at once; what went wrong with one is in its reading. The mark of
-    /// [`Gateway::expect_mark`] is taken off the end of `text` and `markdown`; `html` stays as the page gave it. When a canvas
-    /// or a report goes after the message, the mark of the message is not at the end, and it stays.
+    /// [`Gateway::expect_mark`] is taken off the end of `text` and `markdown`, and off the end of the message when a canvas or a
+    /// report goes after it; one in the middle stays, and `html` stays as the page gave it.
     pub async fn read(&self, ids: &[String]) -> Vec<(String, Reading)> {
         todos(ids.iter().map(|id| async move {
             let lectura = match self.abierto(id) {
                 Ok((panel, spec)) => {
-                    let mut l = panel.leer(id, &spec).await;
+                    let marca = self.con(id, |p| p.marca.clone());
+                    let mut l = panel.leer(id, &spec, &marca).await;
                     // Sin una respuesta que leer, los mensajes de la persona siguen ahí y se cuentan igual.
                     let sin_respuesta = matches!(
                         &l.problem,
@@ -662,7 +663,6 @@ impl Gateway {
                     if l.problem.is_none() || sin_respuesta {
                         (l.user_messages, l.download_link) = panel.sondear_chat(&spec).await;
                     }
-                    let marca = self.con(id, |p| p.marca.clone());
                     l.text = sin_marca(&l.text, &marca).unwrap_or(l.text);
                     l.markdown = l.markdown.map(|m| sin_marca(&m, &marca).unwrap_or(m));
                     l

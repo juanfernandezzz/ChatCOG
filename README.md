@@ -100,7 +100,7 @@ To load it from another language, build your app's side as a `cdylib`: [`crates/
 
 No page says it for certain. `Gateway::answered` and `PageState::finished` follow the page's own signs, which can be wrong: a page may look finished in the middle of an answer. Let the person decide when it is the end.
 
-A mark helps. Your app asks for it in its prompt and tells the engine which one it is. The engine adds nothing to your text: it looks for the mark at the end of the answer to the last paste in each `poll`, ignores the spaces and the formatting around it, and takes it off the end of `text` and `markdown`. An answer without the mark is read the same. When a page shows a canvas or a report after the message, the mark of the message is no longer at the end, and it stays in the text.
+A mark helps. Your app asks for it in its prompt and tells the engine which one it is. The engine adds nothing to your text: it looks for the mark at the end of the answer to the last paste in each `poll`, ignores the spaces and the formatting around it, and takes it off the end of `text` and `markdown`. An answer without the mark is read the same. When a page shows a canvas or a report after the message, the mark comes off the end of the message too.
 
 ```rust,no_run
 use chatcog::{Gateway, Text};

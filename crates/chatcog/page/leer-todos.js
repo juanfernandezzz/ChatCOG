@@ -27,6 +27,7 @@
             text: mensajes.map((m) => m.texto).join("\n\n"),
             markdown: nodos.length > 0 && mensajes.every((m) => m.markdown !== null) ? mensajes.map((m) => m.markdown).join("\n\n") : null,
             html: nodos.length > 0 ? nodos.map((n) => n.outerHTML).join("\n") : null,
+            finDelMensaje: null,
             archivos: null,
             userText: leerMensajeUsuario(spec, null),
         };

@@ -411,12 +411,15 @@ async function leer(spec, vence) {
     const archivos = await leerArchivos(spec, nodo, vence);
     const mensaje = nodo ? leerRespuesta(spec, nodo) : { texto: "", markdown: null };
     const markdowns = [nodo && mensaje, canvas].filter(Boolean).map((p) => p.markdown);
+    // Dónde termina el mensaje: la marca del final se busca ahí, aunque después venga el canvas.
+    const finDelMensaje = canvas && [mensaje.texto.length, mensaje.markdown?.length ?? 0];
     const falla = spec.fallaDeCarga ? nodo?.querySelector(spec.fallaDeCarga) : null;
     return {
         error: falla ? `page-failure:${(falla.innerText ?? "").trim()}` : nodo ? null : "answer-not-found",
         text: canvas ? `${mensaje.texto}\n\n${canvas.texto}` : mensaje.texto,
         // Si falta el de una parte no va ninguno: a medias parecería entero.
         markdown: markdowns.length === 0 || markdowns.includes(null) ? null : markdowns.filter(Boolean).join("\n\n"),
+        finDelMensaje,
         archivos: archivos ? { leidos: archivos.leidos, total: archivos.total, partes: archivos.partes } : null,
         userText: leerMensajeUsuario(spec, nodo),
         ultimoUserText: leerUltimoMensajeUsuario(spec),
