@@ -411,6 +411,8 @@ async fn grupos(a: &mut Anotador, ventana: Rc<Ventana>, datos: &Path) -> Res {
     a.grupo("surrogate suelto", r);
     let r = congelar(a, &b).await;
     a.grupo("congelar", r);
+    let r = medir_congelar(a, &b).await;
+    a.grupo("medir congelar", r);
     let r = descripciones_en_vivo(a, &b).await;
     a.grupo("descripciones en vivo", r);
     let r = sin_compositor(a, &b).await;
@@ -1977,6 +1979,123 @@ async fn congelar(a: &mut Anotador, b: &Banco) -> Res {
         &format!("mal {mal:?}, apagado {apagado:?}, teclado {teclado_sin_congelar}"),
     );
     b.web.close(id);
+    Ok(())
+}
+
+/// Lo que gastan hasta ahora todos los procesos de WebView2 de la máquina: cuándo se miró y su procesador, en ms; su
+/// memoria privada y la que ocupan en la RAM, en MB; y cuántos son.
+fn gasto() -> Res<[i64; 5]> {
+    let orden = "$c = $m = $w = $n = 0; foreach ($p in Get-Process msedgewebview2 -ErrorAction SilentlyContinue) { \
+                 $c += $p.TotalProcessorTime.TotalMilliseconds; $m += $p.PrivateMemorySize64; $w += $p.WorkingSet64; $n++ }; \
+                 foreach ($x in ([DateTime]::UtcNow.Ticks / 10000), $c, ($m / 1MB), ($w / 1MB), $n) { [long]$x }";
+    let r = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", orden])
+        .output()?;
+    let salida = String::from_utf8_lossy(&r.stdout);
+    let numeros: Vec<i64> = salida.split_whitespace().flat_map(str::parse).collect();
+    Ok(numeros.try_into().map_err(|n| {
+        format!(
+            "PowerShell dio {n:?}: {}",
+            String::from_utf8_lossy(&r.stderr)
+        )
+    })?)
+}
+
+/// El gasto durante unos segundos, en una línea. El procesador, en centésimas de un núcleo.
+async fn gastar() -> Res<String> {
+    let antes = gasto()?;
+    sleep(Duration::from_secs(6)).await?;
+    let [t, cpu, privada, ram, procesos] = gasto()?;
+    Ok(format!(
+        "procesador {} % de un núcleo, memoria privada {privada} MB, en RAM {ram} MB, {procesos} procesos",
+        (cpu - antes[1]) * 100 / (t - antes[0]).max(1)
+    ))
+}
+
+/// Cuánto ahorra congelar con varias páginas que trabajan, todas a la vista y cada una en su perfil, y cuánto tarda en volver una.
+async fn medir_congelar(a: &mut Anotador, b: &Banco) -> Res {
+    // Una conversación larga, una animación, y diez veces por segundo unos milisegundos de cuentas que cambian la página.
+    const TRABAJO: &str = r#"
+        const hilo = document.body.appendChild(document.createElement("div"));
+        hilo.innerHTML = Array.from({ length: 200 }, (_, i) => `<p>Turno ${i}: ${"una frase cualquiera ".repeat(40)}</p>`).join("");
+        const aviso = document.body.insertBefore(document.createElement("b"), document.body.firstChild);
+        aviso.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 700, iterations: Infinity });
+        setInterval(() => { const t = performance.now(); while (performance.now() - t < 4) {} aviso.textContent = `Trabajando ${t}`; }, 100);
+        window.volvio = false; window.ultimo = performance.now();
+        (function g() { const t = performance.now(); volvio ||= t - ultimo > 3000; ultimo = t; requestAnimationFrame(g); })();
+        responder("hola"); "ok""#;
+    let s = con_campo(
+        SPEC_ENVIO,
+        &["completion", "quiescenceMs"],
+        Value::Integer(300),
+    )?;
+    let reloj = Instant::now();
+    a.medido(&format!("congelar, sin estas páginas: {}", gastar().await?));
+    let mut ids: Vec<String> = Vec::new();
+    for cuantas in [6, 12] {
+        while ids.len() < cuantas {
+            let (id, i) = (format!("prueba-m{}", ids.len()), ids.len() as u32);
+            b.describir(&id, "turnos.html", &s)?;
+            let lugar = (
+                f64::from(i % 4) * 240.0,
+                f64::from(i / 4) * 250.0,
+                240.0,
+                250.0,
+            );
+            b.web
+                .open(&b.navegador, &*b.ventana, &id, &id, lugar)?
+                .await?;
+            let p = b.web.panel(&id).ok_or("sin panel")?;
+            p.run_script(TRABAJO).await?;
+            ids.push(id);
+        }
+        sleep(Duration::from_secs(2)).await?;
+        for ronda in 1..=2 {
+            let marcha = gastar().await?;
+            a.medido(&format!(
+                "congelar, {cuantas} páginas en marcha, ronda {ronda}: {marcha}"
+            ));
+            b.web.poll().await;
+            for id in &ids {
+                let p = b.web.panel(id).ok_or("sin panel")?;
+                p.run_script("volvio = false").await?;
+                b.web.freeze(id).await?;
+            }
+            let congeladas = gastar().await?;
+            let quedaron = ids.iter().filter(|id| b.web.is_frozen(id)).count();
+            a.medido(&format!(
+                "congelar, {cuantas} páginas congeladas, ronda {ronda}: {congeladas}"
+            ));
+            let mut vueltas = Vec::new();
+            for id in &ids {
+                let p = b.web.panel(id).ok_or("sin panel")?;
+                let desde = Instant::now();
+                p.bring_to_front();
+                while p.run_script("volvio").await? != "true"
+                    && desde.elapsed() < Duration::from_secs(5)
+                {
+                    sleep(Duration::from_millis(5)).await?;
+                }
+                vueltas.push(desde.elapsed().as_millis());
+            }
+            vueltas.sort_unstable();
+            a.medido(&format!(
+                "congelar, volver a una de {cuantas} y que dibuje, ronda {ronda}: mediana {} ms, máximo {} ms",
+                vueltas[cuantas / 2],
+                vueltas[cuantas - 1]
+            ));
+            a.anotar(
+                quedaron == cuantas && vueltas[cuantas - 1] < 5000,
+                "varias páginas que trabajan se congelan y vuelven",
+                &format!("{quedaron} de {cuantas} congeladas, al volver {vueltas:?} ms"),
+            );
+        }
+    }
+    a.medido(&format!(
+        "congelar, lo que sumó medirlo: {} s",
+        reloj.elapsed().as_secs()
+    ));
+    ids.iter().for_each(|id| b.web.close(id));
     Ok(())
 }
 
